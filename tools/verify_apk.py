@@ -11,7 +11,7 @@ import subprocess
 import sys
 import zipfile
 
-AAPT2 = r"D:\fxlovewall\sdk\build-tools\34.0.0\aapt2.exe"
+AAPT2 = r"D:\deepseek harness\fxlovewall\sdk\build-tools\34.0.0\aapt2.exe"
 
 def main(apk: str) -> int:
     fails = 0
@@ -72,4 +72,4 @@ def main(apk: str) -> int:
 
 if __name__ == "__main__":
     sys.exit(main(sys.argv[1] if len(sys.argv) > 1 else
-                  r"D:\fxlovewall\flutter\build\app\outputs\flutter-apk\app-release.apk"))
+                  r"D:\deepseek harness\fxlovewall\flutter\build\app\outputs\flutter-apk\app-release.apk"))

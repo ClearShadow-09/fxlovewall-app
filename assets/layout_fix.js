@@ -175,11 +175,17 @@
       var cs = getComputedStyle(document.documentElement);
       var bg = cs.getPropertyValue('--fx-card-bg').trim();
       var inputBg = cs.getPropertyValue('--fx-input-bg').trim();
+      // 评论单独一个变量：桌面端卡片是白底，评论必须是更浅一档的填充色，
+      // 否则白底套白底，卡片里的回复会看起来「没有边界」。
+      var commentBg = cs.getPropertyValue('--fx-comment-bg').trim() || bg;
       if (!bg) { return; }
-      var cards = document.querySelectorAll(
-        '.card, .favorite-card, .comment, .comment-form');
+      var cards = document.querySelectorAll('.card, .favorite-card');
       for (var i = 0; i < cards.length; i++) {
         cards[i].style.setProperty('background-color', bg, 'important');
+      }
+      var cmts = document.querySelectorAll('.comment, .comment-form');
+      for (var k = 0; k < cmts.length; k++) {
+        cmts[k].style.setProperty('background-color', commentBg, 'important');
       }
       var forms = document.querySelectorAll('.form-card, .post-editor');
       for (var j = 0; j < forms.length; j++) {

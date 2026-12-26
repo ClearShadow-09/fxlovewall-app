@@ -109,8 +109,8 @@ class FxAppVersion {
   ///
   /// ⚠️ 必须与 pubspec.yaml 的 `version:` 保持一致。
   /// 改版本号时两处都要改（build_apk.ps1 会校验，不一致就报错）。
-  static const String kBuildVersionName = '1.2.5-release';
-  static const int kBuildVersionCode = 10205;
+  static const String kBuildVersionName = '1.3.0-release';
+  static const int kBuildVersionCode = 10207;
 
   static FxAppVersion unknown = const FxAppVersion(
     versionName: '未知',

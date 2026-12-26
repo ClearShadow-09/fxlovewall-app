@@ -1,10 +1,18 @@
 import 'dart:convert';
 
-import 'package:zikzak_inappwebview/zikzak_inappwebview.dart';
-
 import '../state/fx_settings.dart';
 import '../theme/fx_colors.dart';
 import 'fx_web_assets.dart';
+
+/// 注入统一收窄成「跑一段 JS，拿回结果」这一个能力。
+///
+/// 两端 WebView 的控制器类型完全不同（手机是 zikzak 的 InAppWebViewController，
+/// Windows 是 webview_flutter_windows 的 WebviewController），但注入样式、
+/// 分页、探测登录态用的都只是「执行一段 JS」。把这一件事抽成回调，
+/// FxBridge 就不必认识任何一个插件的类型，也不用在里面写 if (desktop)。
+/// 手机端适配 `controller.evaluateJavascript(source: js)`，
+/// 桌面端适配 `controller.executeScript(js)`。
+typedef FxJsEval = Future<dynamic> Function(String source);
 
 /// 网页回传上来的事件。
 class FxWebEvent {
@@ -67,12 +75,24 @@ class FxWebEvent {
 /// 但拿不到 DOM 层面的信息（当前显示了几条、分页到第几页、举报按钮有没有搬成功），
 /// 这些只有页面自己知道。
 class FxBridge {
-  FxBridge({required this.settings, required this.onEvent});
+  FxBridge({
+    required this.settings,
+    required this.onEvent,
+    this.desktop = false,
+  });
 
   static const String handlerName = 'fxEvent';
 
   final FxSettings settings;
   final void Function(FxWebEvent) onEvent;
+
+  /// 桌面端：网页不做整页 zoom。
+  ///
+  /// `html{zoom}` 缩放的是布局视口本身，`@media (min-width:1200px)` 判断的
+  /// 也是缩放后的宽度，正文的居中留白会跟着变；而顶栏、侧栏是原生控件，
+  /// 不参与缩放 —— 两边因此稳定错开几十像素。桌面系统本身已经有显示缩放
+  /// （125% / 150%），再叠一层只会让字发虚，所以这边直接不注入。
+  final bool desktop;
 
   /// 注入到页面里的桥接胶水。以 initialUserScripts 的形式在「文档开始」注入，
   /// 保证页面自身脚本运行前 window.FxWall 就已就绪，避免竞态。
@@ -88,9 +108,11 @@ class FxBridge {
   /// ⚠️ 各平台的 JS→Dart 桥对象**名字不一样**，必须都试一遍：
 ///
 ///   · Android / iOS / macOS：`window.flutter_inappwebview.callHandler`
-///   · **Windows**：`window.zikzak_inappwebview.callHandler`
-///     （插件内部用 WebView2 的 `window.chrome.webview.postMessage` 实现，
-///      见 zikzak_inappwebview_windows 的 _ensureJavaScriptHandlerBridge）
+///   · **Windows**：直接 `window.chrome.webview.postMessage`。新版 Windows 插件
+///     把 webMessage **整条 jsonDecode** 后交给 Dart，所以这里必须直接把
+///     事件对象发出来（JSON.stringify 后是字符串，插件解码回 Map）。绝不能
+///     再套 zikzak 的 `_zikzakHandlerCall` 外壳 —— 那会让 Dart 侧收到一层
+///     不认识的结构。
 ///
 /// 之前只试了第一个，而探针实测在桌面端：
 ///     fiw=undefined | call=THREW:Cannot read properties of undefined
@@ -117,15 +139,10 @@ static const String glue = r'''
       }
     } catch(e) {}
     try {
-      // Windows 的底层通道：直接按插件的消息协议发。
-      // 正常情况下上面第二条已经命中；这条是它改名时的兜底。
+      // Windows 通道：新版插件把 webMessage 整条 jsonDecode，
+      // 这里直接发事件对象，Dart 侧才能用 FxWebEvent.parse 解析。
       if (W.chrome && W.chrome.webview && W.chrome.webview.postMessage) {
-        W.chrome.webview.postMessage(JSON.stringify({
-          _zikzakHandlerCall: true,
-          callId: 0,
-          handlerName: 'fxEvent',
-          args: [p]
-        }));
+        W.chrome.webview.postMessage(JSON.stringify(p));
       }
     } catch(e) {}
   }
@@ -346,9 +363,9 @@ static const String glue = r'''
   ///
   /// 每次导航完成后都要调用：站点是服务端渲染整页刷新，注入的 <style> 会随页面
   /// 一起丢掉。
-  Future<void> injectAll(InAppWebViewController controller, {required bool dark}) async {
+  Future<void> injectAll(FxJsEval evalJs, {required bool dark}) async {
     if (settings.webTheme) {
-      await _injectWebTheme(controller, dark: dark);
+      await _injectWebTheme(evalJs, dark: dark);
       return;
     }
 
@@ -356,16 +373,13 @@ static const String glue = r'''
     final String pager = await FxWebAssets.pagerJsFor(settings.pageSize);
     final String layout = await FxWebAssets.layoutFixJs();
 
-    // ⚠️ 这里**再注入一次胶水**（glue），不能只依赖 initialUserScripts。
+    // ⚠️ 这里**再注入一次胶水**（glue），不能只依赖 document-start 注入。
     //
-    // 原因：Windows 的 zikzak_inappwebview_windows 实现**不支持
-    // initialUserScripts**（该平台目录里 UserScript 出现 0 次，只实现了
-    // evaluateJavascript / addJavaScriptHandler）。于是 window.FxWall
-    // 在桌面上根本不存在，所有依赖它的东西（history 上报、卡片进场、
-    // 分享拦截、未登录拦截）全部静默失效 —— 表现就是「注入完全没效果」。
-    //
-    // glue 自身是幂等的（有 W.FxWall._histPatched / _busyPatched 守卫），
-    // 重复注入安全，所以 Android 上注入两次也无副作用。
+    // 站点是服务端渲染整页刷新，<style> 和 window 上的脚本都会随文档一起丢掉；
+    // 桌面端虽然用 addScriptToExecuteOnDocumentCreated 在文档开始时注入过一次，
+    // 但手机端各平台对 initialUserScripts 的时机并不完全一致，所以在每次
+    // 导航完成后再补一次最稳。glue 自身是幂等的（有 _histPatched / _busyPatched
+    // 守卫），重复注入没有副作用。
     final String js =
         '$glue\n'
         '(function(){try{\n'
@@ -378,16 +392,28 @@ static const String glue = r'''
         '  h.classList.remove("fx-web-dark");\n'
         '  h.classList.remove("fx-motion-key");\n'
         '  h.classList.remove("fx-motion-none");\n'
+        // 手机端顶部常驻一个浮动搜索胶囊，它盖在网页上面不占流。
+        // 不让位的话，第一块「入站须知」会被胶囊遮住。
+        // 桌面端搜索框在右侧卡片顶部，不需要这个让位。
+                // 只在首页信息流让位。⚠️ 这里的 pathname 判断必须写成 JS
+        // 变量再插值，不能直接写 `location` —— Dart 会把它当成自己的
+        // 表达式去解析（编译报 undefined_identifier）。
+        '  var _fxHome = location.pathname === "/";\n'
+        '  h.classList.toggle("fx-floatsearch", ${desktop ? 'false' : '_fxHome'});\n'
+        // 发帖页单独一套外壳样式（宽度、留白、卡片）。
+        // 页面内容仍然是站点自己的富文本编辑器，只换外层。
+        '  h.classList.toggle("fx-postpage", location.pathname.indexOf("/post/new")===0);\n'
         '  ${_motionClassJs()}\n'
         '  $pager\n'
         '  $layout\n'
         '  if(window.FxWall&&window.FxWall.afterPager){window.FxWall.afterPager();}\n'
         '  if(window.FxWall&&window.FxWall.bindShareForms){window.FxWall.bindShareForms();}\n'
+        '  window.__fxInjected=1;\n'
         '}catch(e){}})();\n'
         'if(window.FxWall&&window.FxWall.send){window.FxWall.send('
         '{type:"ready",path:location.pathname,search:location.search});}';
 
-    await controller.evaluateJavascript(source: js);
+    await evalJs(js);
   }
 
   /// 「网页主题」：一个字节的样式都不注入。
@@ -400,7 +426,7 @@ static const String glue = r'''
   ///      不是改站点配色；
   ///   2. 清理上一轮可能注入过的东西（`#fx-wall-theme` / `#fx-pager` /
   ///      被分页器隐藏的卡片），这样从「软件主题」切过来时不用手动清缓存。
-  Future<void> _injectWebTheme(InAppWebViewController controller,
+  Future<void> _injectWebTheme(FxJsEval evalJs,
       {required bool dark}) async {
     final String js =
         '(function(){try{\n'
@@ -416,14 +442,16 @@ static const String glue = r'''
         '  h.classList.toggle("fx-web-dark", ${dark ? 'true' : 'false'});\n'
         '  h.classList.remove("fx-motion-key");\n'
         '  h.classList.add("fx-motion-none");\n'
+        '  h.classList.remove("fx-floatsearch");\n'
         '  var f=d.getElementById("fx-web-filter");\n'
         '  if(!f){f=d.createElement("style");f.id="fx-web-filter";'
         '(d.head||h).appendChild(f);}\n'
         '  f.textContent=${jsonEncode(settings.webDarkFilterCss)};\n'
+        '  window.__fxInjected=1;\n'
         '}catch(e){}})();\n'
         'if(window.FxWall&&window.FxWall.send){window.FxWall.send('
         '{type:"ready",path:location.pathname,search:location.search});}';
-    await controller.evaluateJavascript(source: js);
+    await evalJs(js);
   }
 
   String _motionClassJs() {
@@ -447,7 +475,8 @@ static const String glue = r'''
         '${FxColors.accentCss(settings.accentIndex)}\n'
         '${settings.radiusCss}\n'
         '${settings.bgCss}\n'
-        '${settings.fontCss}';
+        // 桌面端不注入整页 zoom，理由见 [desktop]。
+        '${desktop ? settings.fontCssDesktop : settings.fontCss}';
   }
 
   // ------------------------------------------------------------- 事件解析
@@ -471,11 +500,11 @@ static const String glue = r'''
   /// 可靠判据是 DOM 里有没有 logout 表单：站点退出是 POST /logout，
   /// 那个 form 只在登录后渲染。顶栏虽然被 CSS 隐藏，但节点仍在 DOM 里。
   /// （网页主题下顶栏不再被隐藏，但判据本身不变，一样成立。）
-  Future<bool> isLoggedIn(InAppWebViewController controller) async {
+  Future<bool> isLoggedIn(FxJsEval evalJs) async {
     try {
-      final Object? r = await controller.evaluateJavascript(
-        source: "(function(){try{return !!document.querySelector("
-            "'form[action*=\"logout\"]');}catch(e){return false;}})()",
+      final Object? r = await evalJs(
+        "(function(){try{return !!document.querySelector("
+        "'form[action*=\"logout\"]');}catch(e){return false;}})()",
       );
       return r.toString().contains('true');
     } catch (_) {

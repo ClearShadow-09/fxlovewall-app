@@ -17,7 +17,7 @@
 // English (United States) resources
 
 #if !defined(AFX_RESOURCE_DLL) || defined(AFX_TARG_ENU)
-LANGUAGE LANG_ENGLISH, SUBLANG_ENGLISH_US
+LANGUAGE LANG_CHINESE, SUBLANG_CHINESE_SIMPLIFIED
 
 #ifdef APSTUDIO_INVOKED
 /////////////////////////////////////////////////////////////////////////////
@@ -87,21 +87,21 @@ VS_VERSION_INFO VERSIONINFO
 BEGIN
     BLOCK "StringFileInfo"
     BEGIN
-        BLOCK "040904e4"
+        BLOCK "080404b0"
         BEGIN
-            VALUE "CompanyName", "com.fxlovewall" "\0"
-            VALUE "FileDescription", "fxwall" "\0"
+            VALUE "CompanyName", "FxWall" "\0"
+            VALUE "FileDescription", "复兴表白墙" "\0"
             VALUE "FileVersion", VERSION_AS_STRING "\0"
-            VALUE "InternalName", "fxwall" "\0"
-            VALUE "LegalCopyright", "Copyright (C) 2026 com.fxlovewall. All rights reserved." "\0"
+            VALUE "InternalName", "FxWall" "\0"
+            VALUE "LegalCopyright", "MIT License, Copyright (C) 2026 ClearShadow-09" "\0"
             VALUE "OriginalFilename", "fxwall.exe" "\0"
-            VALUE "ProductName", "fxwall" "\0"
+            VALUE "ProductName", "复兴表白墙" "\0"
             VALUE "ProductVersion", VERSION_AS_STRING "\0"
         END
     END
     BLOCK "VarFileInfo"
     BEGIN
-        VALUE "Translation", 0x409, 1252
+        VALUE "Translation", 0x804, 1200
     END
 END
 

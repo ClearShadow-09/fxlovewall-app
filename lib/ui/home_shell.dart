@@ -1,24 +1,31 @@
 import 'dart:async';
 import 'dart:collection';
-import 'dart:convert' show utf8;
-import 'dart:io' show Directory, File, FileMode, Platform;
+import 'dart:convert' show jsonEncode, utf8;
+import 'dart:io' show Directory, File, FileMode, HttpDate, Platform;
 
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
+import 'package:webview_flutter_windows/webview_flutter_windows.dart';
 import 'package:zikzak_inappwebview/zikzak_inappwebview.dart';
 
+import '../ai/ai_hub_page.dart';
 import '../state/fx_settings.dart';
 import '../theme/fx_motion.dart';
 import '../update/fx_update.dart';
+import '../web/fx_auth.dart';
 import '../web/fx_bridge.dart';
 import '../web/fx_lucky.dart';
+import 'auth_page.dart';
+import 'fx_notice_page.dart';
 import 'mine_page.dart';
 import 'other_page.dart';
 import 'settings_page.dart';
 import 'widgets/fx_bottom_nav.dart';
+import 'widgets/fx_floating_search.dart';
 import 'widgets/fx_side_rail.dart';
+import 'widgets/fx_title_bar.dart';
 import 'widgets/fx_top_bar.dart';
 import 'widgets/fx_update_dialog.dart';
 
@@ -81,9 +88,22 @@ bool get _isDesktop {
 ///     _webFront  只管「现在最上面是网页还是原生页�?
 ///   从原生页打开网页 = `_openWeb()`，它只翻 `_webFront`，不动高亮�?
 class HomeShell extends StatefulWidget {
-  const HomeShell({super.key, required this.settings});
+  const HomeShell({
+    super.key,
+    required this.settings,
+    this.openAuthOnStart = false,
+  });
 
   final FxSettings settings;
+
+  /// 首次安装走完引导后为 true：主界面就位后自动弹出登录页。
+  ///
+  /// 做成「首帧之后再弹」而不是「直接显示登录页」，是因为登录页在
+  /// [Scaffold] 内部（`_showAuth` 是它的一个状态），要先有一帧才能盖上去。
+  /// 用 flag 而不是在 initState 里自己判断 `onboardSeen`，是因为这个时间点
+  /// 只有 [main.dart] 的 _Bootstrap 知道 —— 老用户冷启动同样满足
+  /// `onboardSeen == true`，自己判断会把所有人都弹一遍。
+  final bool openAuthOnStart;
 
   @override
   State<HomeShell> createState() => _HomeShellState();
@@ -105,7 +125,11 @@ class _HomeShellState extends State<HomeShell> {
     'home', 'mine', 'post', 'other', 'settings'
   ];
 
-  /// 侧边栏用的导航项（与 _navItems 同一组语义，只是布局不同）�?
+  /// 侧边栏用的导航项（与 _navItems 同一组语义，只是布局不同）。
+  ///
+  /// 桌面端宽度够，给每项配一行小字说明 —— 手机上这一行会被挤掉，
+  /// 所以只加在侧栏版本。它填的是「这项是干什么的」，不是内部路径
+  /// （早期版本在这里显示 `/my-posts` 这种路由，对用户没有意义）。
   static const List<FxRailItem> _railItems = <FxRailItem>[
     FxRailItem(icon: Icons.home_outlined, label: '首页'),
     FxRailItem(icon: Icons.person_outline, label: '我的'),
@@ -119,11 +143,48 @@ class _HomeShellState extends State<HomeShell> {
 
   late final FxBridge _bridge;
   InAppWebViewController? _web;
+  WebviewController? _winCtl;
+
+  /// 新插件的 WebviewValue 只有 isInitialized，没有 url 字段，
+  /// 导航完成时想按地址收尾只能自己记住最近一次 url 事件。
+  String _winUrl = '';
+  bool _winCanBack = false;
+
+  /// 桌面端事件订阅：webview_flutter_windows 用 stream 回报导航与消息，
+  /// 不再依赖 400ms 轮询。控制器销毁时 stream 会 emit done，这里统一 cancel。
+  final List<StreamSubscription<dynamic>> _winSubs =
+      <StreamSubscription<dynamic>>[];
 
   String _tab = 'home';
   String _path = '/';
   String _query = '';
   bool _loggedIn = false;
+
+  /// 当前登录的账号名。`null` = 未登录（或还没查出来）。
+  ///
+  /// 站点不提供 `/api/me`，账号名只能从页面的
+  /// `<span class="muted">已登录：xxx</span>` 里抠；网页层更新它的时候顺手
+  /// 把值带上来（见 [_refreshLogin]），「我的」页就不用再单独发一次请求。
+  String? _username;
+
+  /// 是否正显示原生登录 / 注册页。
+  ///
+  /// 它是**覆盖层**而不是一个 tab：登录页出现时底部导航不该在，返回也要
+  /// 先退出登录页而不是回首页，所以用独立标记 + `PopScope` 处理，而不是
+  /// 塞进 [_tabs]。
+  bool _showAuth = false;
+
+  /// 刚刚登录成功、但页面还没刷新完。
+  ///
+  /// 这段时间里 DOM 仍是未登录的旧页面，任何「查 logout 表单」的
+  /// 判定都会返回 false。必须等新页面真的加载完才能重新判，否则
+  /// 会把刚登上的状态当场冲掉（实测：登录框消失了，「我的」却还是
+  /// 未登录）。
+  bool _authPending = false;
+
+  /// 打开登录页时是否直接落在注册表单。
+  bool _authRegister = false;
+
   bool _loading = false;
   bool _failed = false;
   double _progress = 0;
@@ -131,8 +192,25 @@ class _HomeShellState extends State<HomeShell> {
   /// 网页层是否在最上面。false = 原生页覆盖着�?
   bool _webFront = true;
 
+  /// 「站点使用须知」的轻量 WebView 壳是否打开。
+  bool _showNotice = false;
+
+  /// AI 工具箱是否作为覆盖层打开。
+  ///
+  /// 和登录页 / 使用须知同理：这是全屏任务，盖住网页和导航条，
+  /// 返回键先退出工具箱而不是回首页，所以用独立标记。
+  bool _showAi = false;
+
+  /// AI「一键去发帖」待注入网页发帖框的文案。非 null 时，发帖页加载完成
+  /// （两端分别是 onLoadStop / navigationCompleted）后会尝试填进输入框。
+  String? _pendingPostText;
+
   // 上滑刷新（观察式：不改动 WebView 的手势处理）
   bool _atTop = true;
+
+  /// 网页往下滚过一段距离后，把顶部浮动搜索胶囊收窄一点（iOS 的 collapsed
+  /// search bar）。只做视觉收缩，不影响可用性。
+  bool _searchCollapsed = false;
   double _pullStart = 0;
   double _pull = 0;
 
@@ -143,8 +221,6 @@ class _HomeShellState extends State<HomeShell> {
   // 刷新过渡遮罩
   double _cover = 0;
   Duration _coverDur = FxMotion.fast;
-  DateTime _coverStart = DateTime.now();
-  int _coverMinMs = 0;
   bool _coverOverlay = false;
   Timer? _coverSafety;
 
@@ -176,11 +252,20 @@ class _HomeShellState extends State<HomeShell> {
   /// 桌面端侧边栏是否收起（只显示图标）。默认展开，让首次使用者看得到文字�?
   bool _railCollapsed = false;
 
-  /// 桌面端注入兜底用的轮询计时器（见 [_startDesktopPoll]）�?
-  Timer? _desktopPoll;
+  // 网页内容列（.container）在 WebView 视口里的几何比例。
+  //
+  // 为什么要用「比例」而不是直接沿用 CSS 里的 760/820/900：
+  // WebView 的 CSS 视口宽度和 Flutter 的逻辑宽度不是同一个数（实测
+  // 1600px 窗口下 CSS 视口 1208，Flutter 侧另有取值），两边各自拿自己的
+  // 宽度套那三个断点，算出来的上限必然不同 —— 顶栏左缘就和卡片左缘错开
+  // 十几像素，一眼看出上面原生、下面网页。
+  //
+  // 改成让网页自己量、把 left/width 相对视口的比例报上来，Flutter 再乘
+  // 自己的可用宽度。比例与任何缩放系数都无关，所以两边必然对齐。
+  double _webLeftRatio = -1;
+  double _webWidthRatio = -1;
 
-  /// 桌面端：当前这一页是否已经注入过�?
-  bool _desktopInjected = false;
+  /// 桌面端不再轮询页面状态，改由 WebView2 的 url / loadingState 流驱动注入。
 
   /// 上一次弹出「请先登录」的时间，用于防连点�?
   DateTime? _lastLoginPrompt;
@@ -198,13 +283,27 @@ class _HomeShellState extends State<HomeShell> {
   @override
   void initState() {
     super.initState();
-    _bridge = FxBridge(settings: _s, onEvent: _onWebEvent);
+    _bridge = FxBridge(
+      settings: _s,
+      onEvent: _onWebEvent,
+      desktop: _isDesktop,
+    );
     _s.addListener(_onSettingsChanged);
     // 需�?7：启动时静默检查一次更新。延�?3 秒，别和首屏渲染抢时间；
     // 检查失败（没网 / 未配置仓库）完全不打扰用户�?
     unawaited(_loadVersion());
     WidgetsBinding.instance.addPostFrameCallback((_) {
       Timer(const Duration(seconds: 3), () => unawaited(_checkUpdate(silent: true)));
+      // 首次安装走完引导 → 主界面就位后自动弹登录页。
+      //
+      // 延迟 520ms 再弹：主界面第一帧还在跑入场动画，立刻盖一层登录页会让
+      // 「刚设置完主题色就进登录页」显得像是设置没生效。等动画落定再弹，
+      // 用户能先看到自己刚选的主题色已经在首页生效了。
+      if (widget.openAuthOnStart) {
+        Timer(const Duration(milliseconds: 520), () {
+          if (mounted && !_loggedIn) _openAuth();
+        });
+      }
     });
   }
 
@@ -247,7 +346,13 @@ class _HomeShellState extends State<HomeShell> {
   @override
   void dispose() {
     _coverSafety?.cancel();
-    _desktopPoll?.cancel();
+    for (final StreamSubscription<dynamic> s in _winSubs) {
+      s.cancel();
+    }
+    _winSubs.clear();
+    // WebviewController 持有原生 WebView2 实例；不释放的话进程退出前
+    // 环境引用计数一直不为零，热重载后会留下多个内核实例。
+    unawaited(_winCtl?.dispose());
     _s.removeListener(_onSettingsChanged);
     super.dispose();
   }
@@ -278,7 +383,7 @@ class _HomeShellState extends State<HomeShell> {
         // 这类操作不换地址，onLoadStart 不会来，所以这里补一层薄膜过渡�?
         // 已经在整页遮罩里就不要再叠一层�?
         if (_cover != 1) {
-          _beginCover(minMs: 1000, overlay: true);
+          _beginCover(overlay: true);
         }
       case 'idle':
         // 站点请求收尾：让薄膜走完至少 1 秒再散（需求「同样做一�?1s 的过渡」）
@@ -323,41 +428,68 @@ class _HomeShellState extends State<HomeShell> {
     return _tab; // 帖子详情 / 登录页等：保持当前高�?
   }
 
-  Future<void> _inject() async {
+  /// 把两端控制器统一收敛成「跑一段 JS、拿回结果」的回调。
+  /// 两端返回值形态不同（老插件可能带引号，新插件已 jsonDecode），
+  /// 所以统一封装一层，桥接层就不必到处写 `if (_isDesktop)`。
+  Future<dynamic> _evalJs(String source) {
+    if (_isDesktop) {
+      final WebviewController? c = _winCtl;
+      if (c == null) return Future<dynamic>.value(null);
+      return c.executeScript(source);
+    }
     final InAppWebViewController? c = _web;
-    if (c == null) {
+    if (c == null) return Future<dynamic>.value(null);
+    return c.evaluateJavascript(source: source);
+  }
+
+  /// 注入样式与脚本。两端各有一个控制器，统一走 [_evalJs] 适配。
+  Future<bool> _inject() async {
+    if (_isDesktop ? _winCtl == null : _web == null) {
       _fxlog('skip: no controller');
-      return;
+      return false;
     }
     final bool dark = Theme.of(context).brightness == Brightness.dark;
     try {
-      await _bridge.injectAll(c, dark: dark);
+      await _bridge.injectAll(_evalJs, dark: dark);
       _fxlog('ok dark=$dark webTheme=${_s.webTheme} pageSize=${_s.pageSize}');
-    } catch (e, st) {
-      // ⚠️ 以前这里没包 try：Windows 上如�?evaluateJavascript 抛错�?
-      // 异常会被 onLoadStop �?async 边界吃掉，表现出来就�?
-      // 「注入完全没效果」但一行日志都没有（正是这次踩的坑）�?
-      _fxlog('FAILED: $e\n$st');
-    }
-    if (kDebugCardProbe) {
+
+      // 让网页把自己内容列的几何报上来（相对视口的比例），供顶栏对齐。
       try {
-        // 直接派发 submit 事件，验证「JS 拦截�?�?�?�?Dart」这条链�?
-        // 这条链通了，就说明剩下的只是模拟点击的问题，不是代码问题�?
-        const String probe = r'''
-(function(){
-  try{
-    var f = document.querySelector('.share-post-form');
-    if (!f) return 'no-form';
-    var ev = new Event('submit', {bubbles:true, cancelable:true});
-    f.dispatchEvent(ev);
-    return 'dispatched prevented=' + ev.defaultPrevented;
-  }catch(e){ return 'ERR ' + e; }
-})()''';
-        final Object? r = await c.evaluateJavascript(source: probe);
-        _fxlog('probe: ${r.toString()}');
-      } catch (e) {
-        _fxlog('probe failed: $e');
-      }
+        // 量的是「内容区」而不是 .container 的边框盒：卡片的左缘在
+        // container.left + container.padding-left 上，顶栏要贴的是卡片左缘。
+        // 只报 container.left 会稳定偏出一个 padding-left（24px）。
+        final Object? g = await _evalJs('(function(){try{'
+            'var c=document.querySelector(".container");'
+            'var vw=window.innerWidth||document.documentElement.clientWidth||1;'
+            'if(!c||!vw)return "";'
+            'var st=getComputedStyle(c);'
+            'var pl=parseFloat(st.paddingLeft)||0;'
+            'var pr=parseFloat(st.paddingRight)||0;'
+            'var r=c.getBoundingClientRect();'
+            'var innerLeft=r.left+pl;'
+            'var innerW=r.width-pl-pr;'
+            'if(!(innerW>0))return "";'
+            'return (innerLeft/vw)+","+(innerW/vw);'
+            '}catch(e){return "";}})()');
+        final List<String> gp = (g?.toString() ?? '').split(',');
+        if (gp.length == 2) {
+          final double l = double.tryParse(gp[0]) ?? -1;
+          final double wRatio = double.tryParse(gp[1]) ?? -1;
+          if (l >= 0 && wRatio > 0 && mounted) {
+            setState(() {
+              _webLeftRatio = l;
+              _webWidthRatio = wRatio;
+            });
+          }
+        }
+      } catch (_) {}
+      return true;
+    } catch (e, st) {
+      // ⚠️ 以前这里没包 try：Windows 上如果 evaluateJavascript 抛错，
+      // 异常会被 onLoadStop 的 async 边界吃掉，表现出来就是
+      // 「注入完全没效果」但一行日志都没有（正是这次踩的坑）。
+      _fxlog('FAILED: $e\n$st');
+      return false;
     }
   }
 
@@ -379,53 +511,101 @@ class _HomeShellState extends State<HomeShell> {
     debugPrint('[FX] $msg');
   }
 
-  /// 桌面端的注入兜底：轮询页面状态（�?onWebViewCreated 的注释）�?
-  ///
-  /// �?400ms 问一�?`document.readyState` �?`location.href`�?
-  ///   · 文档就绪（interactive/complete）→ 注入，然后进入「已注入」状�?
-  ///   · href 变了 �?视为一次导航，重置注入标记，下次就绪时重新注入
-  ///
-  /// 轮询而不是依赖回调，是因�?Windows 平台�?loadingState 监听没能装上
-  /// （原因见 onWebViewCreated 注释）。轮询成本很低（一次字符串比较），
-  /// 而且完全不受平台实现差异影响�?
-  void _startDesktopPoll() {
-    _desktopPoll?.cancel();
-    _desktopPoll = Timer.periodic(const Duration(milliseconds: 400), (_) async {
-      final InAppWebViewController? c = _web;
-      if (c == null || !mounted) return;
-      try {
-        final Object? r = await c.evaluateJavascript(source: '(function(){'
-            'try{return (document.readyState||"")+"|"+location.pathname'
-            '+(location.search||"");}catch(e){return "";}})()');
-        final String s = r?.toString() ?? '';
-        if (s.isEmpty) return;
-        final List<String> parts = s.split('|');
-        if (parts.length < 2) return;
-        final String state = parts[0];
-        // 只取 pathname（去�?query）：_syncNav 的判据是 path�?
-        // 带上 `?q=&sort=latest` 会让 `/` 判定失败�?
-        final String path = parts[1].split('?').first;
-        final bool ready = state == 'interactive' || state == 'complete';
-        if (!ready) return;
+  // ------------------------------------------------------- 桌面端 WebView2 事件
 
-        if (path != _lastUrlKey) {
-          // 视为导航：同步底�?侧栏高亮，并允许重新注入�?
-          // ⚠️ 必须�?_syncNav（它会同时更�?_path），不能只改 _lastUrlKey
-          // —�?顶部搜索栏的显示条件�?`_path == '/'`，只更新 key 的话
-          // 桌面端永远不显示搜索栏（踩过）�?
-          _lastUrlKey = path;
-          _desktopInjected = false;
-          _syncNav(path);
-        }
-        if (_desktopInjected) return;
-        _desktopInjected = true;
-        await _inject();
-        await _refreshLogin();
-        _endCoverWhenReady();
-      } catch (_) {
-        // 页面还没准备好时 evaluateJavascript 会抛，忽略即�?
+  /// 把 WebView2 的导航完成事件收敛成与手机端 onLoadStop 相同的收尾动作。
+  /// 手机端靠 onLoadStop 注入样式、判登录、解除遮罩；新插件没有那两个回调，
+  /// 这里用 loadingState 的 navigationCompleted 顶上。
+  Future<void> _onWinLoaded(String url) async {
+    final bool authPending = _authPending;
+    await _inject();
+    // 收遮罩紧跟注入：下面的滚动写入虽是异步，但不该让用户多等。
+    _endCoverWhenReady();
+    if (authPending) _authPending = false;
+    await _refreshLogin();
+    // AI「一键去发帖」：发帖页加载完后注入文案（找不到输入框会保留待办）。
+    await _tryFillPost();
+
+    // 新插件没有 onScrollChanged / scrollTo，滚动只能靠 executeScript。
+    // 这里只写一次（导航刚完成时文档可能还没撑到最终高度），不轮询。
+    final double? restore = _pendingRestoreY;
+    _pendingRestoreY = null;
+    final Uri u = Uri.tryParse(url) ?? Uri();
+    if (restore != null && restore > 0) {
+      try {
+        await _evalJs('window.scrollTo(0,${restore.round()});1');
+      } catch (_) {}
+      if (u.path == '/') _savedHomeY = -1;
+    } else if (_forceTopOnLoad || _userRefresh) {
+      try {
+        await _evalJs('window.scrollTo(0,0);1');
+      } catch (_) {}
+    }
+    _forceTopOnLoad = false;
+    _userRefresh = false;
+    await _syncWinScroll();
+  }
+
+  /// 订阅桌面端控制器的事件流。新插件的事件全是 broadcast，
+  /// 多个监听器互不干扰；dispose 时统一 cancel。
+  void _listenDesktop(WebviewController c) {
+    _winSubs.add(c.url.listen((String url) {
+      final Uri u = Uri.tryParse(url) ?? Uri();
+      // WebView2 没有 shouldOverrideUrlLoading，只能在 url 事件里判断站外地址：
+      // 交给系统浏览器打开，同时把 WebView 拉回上一页。
+      _winUrl = url;
+      if (u.host.isNotEmpty && !_isOurHost(u.host)) {
+        _fxlog('external url: $url');
+        unawaited(_openExternal(url));
+        unawaited(c.goBack());
+        return;
       }
-    });
+      _lastUrlKey = u.path;
+      _syncNav(u.path);
+    }));
+    _winSubs.add(c.loadingState.listen((LoadingState s) {
+      if (s != LoadingState.navigationCompleted) return;
+      _fxlog('loaded: $_winUrl');
+      unawaited(_onWinLoaded(_winUrl));
+    }));
+    _winSubs.add(c.historyChanged.listen((HistoryChanged h) {
+      _winCanBack = h.canGoBack;
+      if (mounted) setState(() {});
+    }));
+    _winSubs.add(c.onLoadError.listen((WebErrorStatus e) {
+      // 新插件用 onLoadError 顶替手机端的 onReceivedError：加载失败也要收遮罩。
+      _fxlog('load error: $e');
+      if (mounted) setState(() => _failed = true);
+      _releaseCover();
+    }));
+    _winSubs.add(c.webMessage.listen((dynamic msg) {
+      // glue 的 Windows 分支直接用 chrome.webview.postMessage 发事件对象，
+      // 消息已经过 jsonDecode，不再套 zikzak 的 _zikzakHandlerCall 协议层。
+      final FxWebEvent? e = FxWebEvent.parse(msg);
+      if (e != null) _onWebEvent(e);
+    }));
+  }
+
+  /// 新插件没有 onScrollChanged。导航完成后读一次 window.scrollY，
+  /// 只用来校正「回顶 / 顶部胶囊展开」这两个状态，不做轮询。
+  Future<void> _syncWinScroll() async {
+    try {
+      final Object? v = await _evalJs('window.scrollY||0');
+      final int y = (v is num) ? v.toInt() : int.tryParse('$v') ?? 0;
+      if (!mounted) return;
+      setState(() {
+        _lastY = y.toDouble();
+        _atTop = y <= 4;
+        _searchCollapsed = y > 60;
+      });
+    } catch (_) {}
+  }
+
+  bool _isOurHost(String host) {
+    final String baseHost = Uri.parse(_base).host;
+    return host == baseHost ||
+        host == 'www.$baseHost' ||
+        baseHost == 'www.$host';
   }
 
   // ---------------------------------------------------------------- 导航
@@ -438,8 +618,12 @@ class _HomeShellState extends State<HomeShell> {
     if (mounted) setState(() => _failed = false);
     _forceTopOnLoad = true;
     _pendingRestoreY = null;
-    if (cover) _beginCover(minMs: 280);
-    await _web?.loadUrl(urlRequest: URLRequest(url: WebUri(url)));
+    if (cover) _beginCover();
+    if (_isDesktop) {
+      await _winCtl?.loadUrl(url);
+    } else {
+      await _web?.loadUrl(urlRequest: URLRequest(url: WebUri(url)));
+    }
   }
 
   /// 从原生页打开一个网页地址（需�?13 的正解）�?
@@ -454,6 +638,15 @@ class _HomeShellState extends State<HomeShell> {
   }
 
   void _switchTab(String tab) {
+    // 发帖页未登录时，站点会 302 到它自己的白底登录表单 ——
+    // 那一屏和整个 App 的观感完全不一样。所以在这里先把用户
+    // 引到原生登录页，登录成功后再回到发帖页。
+    if (tab == 'post' && !_loggedIn) {
+      if (_tab != 'post') setState(() => _tab = 'post');
+      _openAuth();
+      return;
+    }
+
     final bool wantsWeb = !_nativeTabs.contains(tab);
 
     if (!wantsWeb) {
@@ -492,43 +685,167 @@ class _HomeShellState extends State<HomeShell> {
     }
   }
 
+  /// 打开原生登录 / 注册页。
+  void _openAuth({bool register = false}) {
+    if (mounted) {
+      setState(() {
+        _showAuth = true;
+        _authRegister = register;
+      });
+    }
+  }
+
+  void _closeAuth() {
+    if (mounted) setState(() => _showAuth = false);
+  }
+
+  /// 打开原生 AI 工具箱覆盖层。
+  void _openAi() {
+    if (mounted) setState(() => _showAi = true);
+  }
+
+  void _closeAi() {
+    if (mounted) setState(() => _showAi = false);
+  }
+
+  /// AI「一键去发帖」：关掉工具箱、跳发帖页，并在页面加载完成后把文案
+  /// 注入发帖框。未登录时站点会把 /post/new 302 到登录表单，届时注入
+  /// 会找不到输入框而静默跳过；登录成功回到发帖页后 [_pendingPostText]
+  /// 仍在，下一轮加载就会补上。
+  void _fillPostAndNavigate(String content) {
+    _pendingPostText = content;
+    if (mounted) setState(() => _showAi = false);
+    _switchTab('post');
+  }
+
+  /// 把 [_pendingPostText] 注入当前页面的发帖输入框（若存在）。
+  /// 站点是服务端整页渲染，输入框可能是 textarea 或 contenteditable；
+  /// 两种都试，注入后派发 input 事件让站点的 JS 监听器同步状态。
+  Future<void> _tryFillPost() async {
+    final String? text = _pendingPostText;
+    if (text == null || text.isEmpty) return;
+    final String encoded = jsonEncode(text);
+    final String js = '(function(){try{'
+        'var t=$encoded;'
+        'var el=document.querySelector("textarea[name=content],textarea#content,'
+        'textarea.post-content,textarea[name=body],.post-editor textarea")'
+        '||document.querySelector("[contenteditable=true]");'
+        'if(!el)return 0;'
+        'if(el.isContentEditable){el.textContent=t;}else{el.value=t;}'
+        'el.dispatchEvent(new Event("input",{bubbles:true}));'
+        'el.dispatchEvent(new Event("change",{bubbles:true}));'
+        'el.focus();'
+        'return 1;'
+        '}catch(e){return 0;}})()';
+    try {
+      final Object? r = await _evalJs(js);
+      if (r != null && r.toString() == '1') {
+        _pendingPostText = null; // 注入成功，清掉待办
+        _fxlog('AI post text injected');
+      }
+    } catch (_) {}
+  }
+
+  /// 登录成功后的收尾。
+  ///
+  /// 原生页只改了 cookie，网页 DOM 还是旧的 —— 必须 reload 一次，
+  /// 否则用户回到首页会发现导航栏还是「登录 / 注册」。
+  Future<void> _onAuthDone(String? username) async {
+    if (mounted) {
+      setState(() {
+        _showAuth = false;
+        _loggedIn = true;
+        _username = username;
+      });
+    }
+    _authPending = true;
+
+    // reload 而不是 loadUrl：要保持用户当前所在的位置。
+    // 手机端由 onLoadStop、桌面端由 navigationCompleted 解除 _authPending
+    // 并重新判定登录态 —— 这里**不能**再调 _refreshLogin()，否则查的还是旧 DOM。
+    if (_isDesktop) {
+      await _winCtl?.reload();
+    } else {
+      await _web?.reload();
+    }
+    // 从「发帖」触发登录的，登录完就直接把人送到发帖页，
+    // 不用让他再点一次。
+    if (_tab == 'post') {
+      await _navigate('$_base/post/new');
+    }
+    _toast('已登录${username == null || username.isEmpty ? '' : '：$username'}');
+  }
+
   Future<void> _refreshLogin() async {
+    // 登录刚成功、页面还在刷新的那段时间，DOM 是未登录的旧页面。
+    // 这时候判定只会得到 false，把用户刚登上的状态冲掉。
+    if (_authPending) return;
     // 判据是「DOM 里有没有 logout 表单」，不是「cookie 里有没有 session」—�?
     // 站点给每个匿名访客都会下发只�?csrf_token �?session cookie�?
-    final InAppWebViewController? c = _web;
-    if (c == null) return;
-    final bool v = await _bridge.isLoggedIn(c);
-    if (mounted && v != _loggedIn) {
-      setState(() => _loggedIn = v);
+    if (_isDesktop ? _winCtl == null : _web == null) return;
+    final bool v = await _bridge.isLoggedIn(_evalJs);
+    String? name;
+    if (v) {
+      try {
+        final Object? r = await _evalJs(
+            "(function(){var s=document.querySelector('.muted');"
+            "var t=s?s.textContent:'';var m=t.match(/已登录[：:]\\s*([^\\s]+)/);"
+            "return m?m[1]:'';})()");
+        final String raw = r.toString().replaceAll('"', '').trim();
+        if (raw.isNotEmpty && raw != 'null') name = raw;
+      } catch (_) {}
+    }
+    if (mounted && (v != _loggedIn || name != _username)) {
+      setState(() {
+        _loggedIn = v;
+        _username = v ? name : null;
+      });
     }
   }
 
+  /// 退出登录。
+  ///
+  /// 走原生 `POST /logout`，不再绕到 /my-posts 去找页面上的
+  /// logout 表单——那条路要先加载一整页网页才能提交，
+  /// 用户点一下「退出」看到的是网页先刷了一下。现在直接请求，
+  /// 完事后再 reload 一次让页面同步状态。
   Future<void> _logout() async {
-    // 站点退出是 POST /logout（需 CSRF token）：先跳到已登录页面，加载完成后提交
-    setState(() {
-      _tab = 'mine';
-      _webFront = false;
-    });
-    await _navigate('$_base/my-posts', cover: false);
+    final bool ok = await FxAuth.logout(
+      cookiesProvider: _webCookies,
+      onSetCookie: _writeWebCookie,
+    );
+    if (!ok) {
+      // 退出失败不能装作没事：加载不到页面、没有 logout
+      // 表单都会落到这里，此时退而求其次：把本站
+      // cookie 全清掉（WebView 只服务本站，不会有副作用）。
+      try {
+        if (_isDesktop) {
+          await _winCtl?.clearCookies();
+        } else {
+          await CookieManager.instance().deleteAllCookies();
+        }
+      } catch (_) {}
+    }
+    if (mounted) {
+      setState(() {
+        _loggedIn = false;
+        _username = null;
+      });
+    }
+    await (_isDesktop ? _winCtl?.reload() : _web?.reload());
+    if (_isDesktop) _authPending = false;
+    await _refreshLogin();
+    _toast(ok ? '已退出登录' : '已退出登录（本地会话已清除）');
   }
 
-  Future<void> _submitLogout() async {
-    final InAppWebViewController? c = _web;
-    if (c == null) return;
-    try {
-      final Object? r = await c.evaluateJavascript(source:
-          "(function(){var f=document.querySelector('form[action*=\"logout\"]');"
-          "if(f){f.submit();return 'ok';}return 'none';})();");
-      if (r.toString().contains('none')) {
-        // 找不�?logout 表单就把本站 Cookie 全清掉，效果等同退�?
-        // （这�?WebView 只服务本站，清空不会有副作用�?
-        await CookieManager.instance().deleteAllCookies();
-      }
-    } catch (_) {
-      // 忽略
-    }
-    await _refreshLogin();
-  }
+  /// 项目仓库地址（设置页「点个 Star 支持一下」用）。
+  static const String _repoUrl =
+      'https://github.com/ClearShadow-09/fxlovewall-app';
+
+  /// 站点使用须知地址。
+  static const String _noticeUrl = 'https://fxlovewall.me/compliance';
+
+  void _openNotice() => setState(() => _showNotice = true);
 
   Future<void> _openExternal(String url) async {
     final Uri? u = Uri.tryParse(url);
@@ -538,46 +855,45 @@ class _HomeShellState extends State<HomeShell> {
     }
   }
 
-  // ------------------------------------------------------- 刷新过渡（需�?11�?
+  // ------------------------------------------------------- 刷新过渡
 
-  /// 「刷�?/ 跳转时加�?1s 的过渡：旧页面消�?+ 只有背景的过�?+ 新页面出现」�?
+  /// 刷新 / 跳转时的过渡遮罩。
   ///
-  /// 遮罩由两层组成（�?[_buildCover]）：
-  ///   1. 用户设的背景图（同透明度）—�?需�?5：过渡时保留背景
-  ///   2. 主题底色 —�?它必�?*不透明**，否则会露出底下未注入样式的原始网页
-  /// 所以顺序是：底色在最下面保证「绝不露原页」，背景图叠在它上面做观感�?
+  /// 遮罩由两层组成（见 [_buildCover]）：
+  ///   1. 用户设的背景图（同透明度）—— 需求 15：过渡时保留背景
+  ///   2. 主题底色 —— 它必须**不透明**，否则会露出底下未注入样式的原始网页
+  /// 所以顺序是：底色在最下面保证「绝不露原页」，背景图叠在它上面做观感。
   ///
-  /// 时长�?[_beginCover]/[_endCoverWhenReady] 这对函数凑满：遮罩至少停�?
-  /// [minMs]，但必须等页面真的就绪才放行，所以是 max(最短停�? 实际耗时)�?
+  /// ## 1.2.6：不再强制停留
   ///
-  /// [overlay] �?true �?*�?*盖住旧页面，只在最上层做一层淡入淡出的�?
-  /// 和背景同透明度的薄膜（需�?4）：网页自己响应（点分页、提交表单等
-  /// 不换地址的操作）时用这个，既有一致的过渡观感，又不会把页面擦掉�?
-  void _beginCover({required int minMs, bool overlay = false}) {
+  /// 旧实现给每次过渡都塞了一个「最短停留」（整页 1000ms、跳转 280ms），
+  /// 于是**网速快的时候也被按住 1 秒**，用户感受就是「慢」。现在取消这个
+  /// 下限：遮罩亮起 → 页面真的就绪（onLoadStop / 轮询检测到 ready）→
+  /// 立刻收起；真实加载时间就是用户看到的时长。
+  ///
+  /// 兜底逻辑保留，但语义从「凑满最短时长」改成「别把用户永久关在遮罩里」：
+  /// [_releaseSafety] 是纯超时熔断，不等任何东西。
+  ///
+  /// [overlay] 为 true 时**不**盖住旧页面，只在最上层做一层淡入淡出的薄膜
+  /// （需求 14）：网页自己响应（点分页、提交表单等不换地址的操作）时用这个，
+  /// 既有一致的过渡观感，又不会把页面擦掉。
+  void _beginCover({bool overlay = false}) {
     _coverSafety?.cancel();
-    _coverMinMs = minMs;
-    _coverStart = DateTime.now();
     if (!mounted) return;
     setState(() {
       _coverOverlay = overlay;
       _coverDur = FxMotion.fast;
       _cover = 1;
     });
-    // 兜底：万一 onLoadStop / onReceivedError 都没来，遮罩也必须自己退下去�?
-    // 否则用户面对的就是一块永远不消失的色块�?
-    _coverSafety = Timer(Duration(milliseconds: minMs + 2500), _releaseCover);
+    // 熔断：万一 onLoadStop / onReceivedError / 轮询都没来，遮罩也必须自己退。
+    // 6 秒——慢网也够加载完一屏，同时把「真卡住」时的干等压到可忍范围。
+    _coverSafety = Timer(const Duration(milliseconds: 6000), _releaseCover);
   }
 
+  /// 页面已就绪：立刻收起遮罩（没有任何「最短时长」等待）。
   void _endCoverWhenReady() {
     if (_cover != 1) return;
-    final int elapsed = DateTime.now().difference(_coverStart).inMilliseconds;
-    final int rest = (_coverMinMs - elapsed).clamp(0, 8000);
-    _coverSafety?.cancel();
-    if (rest == 0) {
-      _releaseCover();
-    } else {
-      _coverSafety = Timer(Duration(milliseconds: rest), _releaseCover);
-    }
+    _releaseCover();
   }
 
   void _releaseCover() {
@@ -591,12 +907,17 @@ class _HomeShellState extends State<HomeShell> {
 
   /// 用户主动刷新：遮�?1 秒，且回到页面顶部（需�?10 + 11）�?
   Future<void> _refreshPage() async {
-    final InAppWebViewController? c = _web;
-    if (c == null) return;
     _userRefresh = true;
     _pendingRestoreY = null;
     _forceTopOnLoad = true;
-    _beginCover(minMs: 1000);
+    _beginCover();
+    if (_isDesktop) {
+      // 新插件没有 scrollTo：刷新后由 navigationCompleted 的收尾回顶。
+      await _winCtl?.reload();
+      return;
+    }
+    final InAppWebViewController? c = _web;
+    if (c == null) return;
     try {
       await c.scrollTo(x: 0, y: 0);
     } catch (_) {}
@@ -732,6 +1053,21 @@ class _HomeShellState extends State<HomeShell> {
 
   /// 返回�?/ 边缘返回手势：先逐级往上，只有在首页根部连按两次才真正退出�?
   Future<void> _handleBack() async {
+    // 0) 登录页盖在最上面 → 先关掉它。软性引导，退出登录页就是「先逛逛」。
+    if (_showAuth) {
+      _closeAuth();
+      _resetExit();
+      return;
+    }
+
+    // 0.5) AI 工具箱覆盖层 → 先退出工具箱（内部若处于配置子页，
+    // AiHubPage 自己的 PopScope 会先处理，这里不会和它抢）。
+    if (_showAi) {
+      _closeAi();
+      _resetExit();
+      return;
+    }
+
     // 1) 原生页压在网页上 �?退回首�?
     if (!_webFront) {
       _switchTab('home');
@@ -739,23 +1075,25 @@ class _HomeShellState extends State<HomeShell> {
       return;
     }
 
-    // 2) 网页自身还能后退 �?后退一�?
-    final InAppWebViewController? c = _web;
-    if (c != null) {
-      try {
-        if (await c.canGoBack()) {
-          // 需�?3：从帖子详情返回首页时，回到那条帖子原来的位置�?
-          // 判据是「当前在帖子详情�?「记过首页位置」两项同时成立；
-          // 其它后退（登录页、分类页…）一律回顶�?
-          if (_path.startsWith('/post/') && _savedHomeY >= 0) {
-            _pendingRestoreY = _savedHomeY;
-            _forceTopOnLoad = false;
-          }
-          await c.goBack();
-          _resetExit();
-          return;
-        }
-      } catch (_) {}
+    // 2) 网页自身还能后退 → 后退一页
+    final bool canBack = _isDesktop
+        ? (_winCtl != null && _winCanBack)
+        : (_web != null && await _web!.canGoBack() == true);
+    if (canBack) {
+      // 需求 3：从帖子详情返回首页时，回到那条帖子原来的位置。
+      // 判据是「当前在帖子详情 + 记过首页位置」两项同时成立；
+      // 其它后退（登录页、分类页…）一律回顶。
+      if (_path.startsWith('/post/') && _savedHomeY >= 0) {
+        _pendingRestoreY = _savedHomeY;
+        _forceTopOnLoad = false;
+      }
+      if (_isDesktop) {
+        await _winCtl?.goBack();
+      } else {
+        await _web?.goBack();
+      }
+      _resetExit();
+      return;
     }
 
     // 3) 不在首页根部 �?回首页（这种情况回顶，不还原位置�?
@@ -823,8 +1161,22 @@ class _HomeShellState extends State<HomeShell> {
     }
   }
 
-  /// 读出 WebView 里本站的 cookie，拼�?`k=v; k=v` 形式�?
+  /// 读出 WebView 里本站的 cookie，拼成 `k=v; k=v` 形式。
+  ///
+  /// 桌面端走 WebviewController.getCookies：HttpOnly 的 session 用
+  /// `document.cookie` 读不到，必须走原生 cookie 通道才能拿全。
   Future<String> _webCookies() async {
+    if (_isDesktop) {
+      final WebviewController? c = _winCtl;
+      if (c == null) return '';
+      try {
+        final List<WebviewCookie> list = await c.getCookies(_base);
+        return list.map((WebviewCookie k) => '${k.name}=${k.value}').join('; ');
+      } catch (e) {
+        debugPrint('读桌面 cookie 失败: $e');
+        return '';
+      }
+    }
     try {
       final List<Cookie> list =
           await CookieManager.instance().getCookies(url: WebUri(_base));
@@ -834,21 +1186,109 @@ class _HomeShellState extends State<HomeShell> {
     }
   }
 
-  /// 把服务端新下发的 cookie 写回 WebView，保持两边会话一致�?
+  /// 把服务端新下发的 cookie 写回 WebView，保持两边会话一致。
+  ///
+  /// 桌面端必须把 HttpOnly / Secure 标志原样写回 WebView2 —— 站点的登录
+  /// session 带这两个属性，用 `document.cookie` 写出来的同名 cookie 会被
+  /// 浏览器当成另一份、请求时不带 HttpOnly 那份，表现就是登录一换页就掉线。
   Future<void> _writeWebCookie(Uri url, String setCookie) async {
+    // Set-Cookie 形如 `name=value; Path=/; HttpOnly; Secure`
+    final List<String> parts = setCookie.split(';');
+    final int eq = parts.first.indexOf('=');
+    if (eq <= 0) return;
+    final String name = parts.first.substring(0, eq).trim();
+    final String value = parts.first.substring(eq + 1).trim();
+    if (name.isEmpty) return;
+
+    if (_isDesktop) {
+      final WebviewController? c = _winCtl;
+      if (c == null) return;
+      bool httpOnly = false;
+      bool secure = false;
+      String path = '/';
+      String domain = '';
+      WebviewCookieSameSite sameSite = WebviewCookieSameSite.lax;
+      DateTime? expires;
+      for (final String part in parts.skip(1)) {
+        final int sep = part.indexOf('=');
+        final String key = (sep < 0 ? part : part.substring(0, sep)).trim().toLowerCase();
+        final String val = (sep < 0 ? '' : part.substring(sep + 1)).trim();
+        switch (key) {
+          case 'httponly':
+            httpOnly = true;
+            break;
+          case 'secure':
+            secure = true;
+            break;
+          case 'path':
+            if (val.isNotEmpty) path = val;
+            break;
+          case 'domain':
+            // WebView2 的 Domain 不接受开头的点。
+            domain = val.replaceFirst(RegExp(r'^\.'), '');
+            break;
+          case 'samesite':
+            switch (val.toLowerCase()) {
+              case 'none':
+                sameSite = WebviewCookieSameSite.none;
+                break;
+              case 'strict':
+                sameSite = WebviewCookieSameSite.strict;
+                break;
+            }
+            break;
+          case 'expires':
+            try {
+              expires = HttpDate.parse(val);
+            } catch (_) {}
+            break;
+        }
+      }
+      try {
+        await c.setCookie(WebviewCookie(
+          name: name,
+          value: value,
+          domain: domain.isEmpty ? url.host : domain,
+          path: path,
+          expires: expires,
+          isSecure: secure,
+          isHttpOnly: httpOnly,
+          sameSite: sameSite,
+        ));
+      } catch (e) {
+        debugPrint('写桌面 cookie 失败: $e');
+      }
+      return;
+    }
+
     try {
-      // Set-Cookie 形如 `name=value; Path=/; HttpOnly`，取第一段即�?
-      final String pair = setCookie.split(';').first.trim();
-      final int eq = pair.indexOf('=');
-      if (eq <= 0) return;
-      final String name = pair.substring(0, eq).trim();
-      final String value = pair.substring(eq + 1).trim();
-      if (name.isEmpty) return;
       await CookieManager.instance().setCookie(
         url: WebUri('${url.scheme}://${url.host}'),
         name: name,
         value: value,
         path: '/',
+      );
+    } catch (_) {
+      // 移动端理论上不会走到这里；真走到也兜一层 JS 写入。
+      await _writeWebCookieByJs(name, value);
+    }
+  }
+
+  /// 用 JS 写 cookie（仅手机端兜底路径）。
+  Future<void> _writeWebCookieByJs(String name, String value) async {
+    final InAppWebViewController? c = _web;
+    if (c == null) return;
+    // 值里可能带会破坏 JS 字面量的字符（session 目前是 base64 风格，但
+    // 服务端换了签名方案就不能假设），统一做一次转义。
+    String esc(String t) => t
+        .replaceAll(r'\', r'\\')
+        .replaceAll("'", r"\'")
+        .replaceAll('\n', '')
+        .replaceAll('\r', '');
+    try {
+      await c.evaluateJavascript(
+        source: "document.cookie='${esc(name)}=${esc(value)}; "
+            "path=/; secure; samesite=lax'; '1';",
       );
     } catch (_) {}
   }
@@ -878,7 +1318,10 @@ class _HomeShellState extends State<HomeShell> {
     }
     _lastLoginPrompt = now;
     _toast('登录后才能点赞、收藏和评论');
-    _openWeb('/login');
+    // 跳原生登录页而不是网页 /login：
+    // 原生版能跟主题色 / 深色模式 / 字号设置走，网页版是一张
+    // 白底的服务端渲染表单，深色模式下会闪出一整片白。
+    _openAuth();
   }
 
   // ------------------------------------------------------- 分享（需�?5�?
@@ -986,7 +1429,16 @@ class _HomeShellState extends State<HomeShell> {
       _fxlog('cacheSize failed: $e');
     }
 
-    await InAppWebViewController.clearAllCache();
+    if (_isDesktop) {
+      // 新插件用 controller 实例清 WebView2 的缓存；老插件是静态方法。
+      try {
+        await _winCtl?.clearCache();
+      } catch (e) {
+        debugPrint('清桌面缓存失败: $e');
+      }
+    } else {
+      await InAppWebViewController.clearAllCache();
+    }
     try {
       await kDeviceChannel.invokeMethod<void>('clearWebStorage');
     } catch (_) {}
@@ -1029,80 +1481,213 @@ class _HomeShellState extends State<HomeShell> {
       },
       child: Scaffold(
         backgroundColor: cs.surface,
-        body: SafeArea(
-          bottom: false,
-          child: Row(
-            children: <Widget>[
-              // ---- 桌面端：侧边栏（安卓端不显示�?---
-              if (_isDesktop)
-                FxSideRail(
-                  items: _railItems,
-                  index: _tabs.indexOf(_tab),
-                  onChanged: (int i) => _switchTab(_tabs[i]),
-                  collapsed: _railCollapsed,
-                  onToggle: () =>
-                      setState(() => _railCollapsed = !_railCollapsed),
-                ),
-              // ---- 内容区：顶部搜索 + 网页/原生�?----
-              Expanded(
-                child: Column(
-                  children: <Widget>[
-                    // 顶部搜索区：淡入淡出 + 轻微上移，只在软件主题的首页信息流出�?
-                    AnimatedSize(
-                      duration: FxMotion.fast,
-                      curve: FxMotion.enter,
-                      child: AnimatedSwitcher(
-                        duration: FxMotion.fast,
-                        switchInCurve: FxMotion.enter,
-                        switchOutCurve: FxMotion.exit,
-                        transitionBuilder:
-                            (Widget child, Animation<double> a) =>
-                                FadeTransition(
-                          opacity: a,
-                          child: SlideTransition(
-                            position: Tween<Offset>(
-                              begin: const Offset(0, -0.06),
-                              end: Offset.zero,
-                            ).animate(a),
-                            child: child,
-                          ),
-                        ),
-                        child: _showTopBar
-                            ? FxTopBar(
-                                key: const ValueKey<String>('topbar'),
-                                query: _query,
-                                sort: _s.sort,
-                                onSearch: (String q) {
-                                  _query = q;
-                                  _navigate(_homeUrl());
-                                },
-                                onSort: (String v) {
-                                  _s.sort = v;
-                                  _navigate(_homeUrl());
-                                },
-                                onLuckyPost: () => _openWeb('/lucky-post'),
-                                onLuckyItem: () => unawaited(_luckyItem()),
-                                luckyText: _luckyText,
-                              )
-                            : const SizedBox.shrink(
-                                key: ValueKey<String>('notopbar')),
-                      ),
-                    ),
-                    Expanded(child: _buildContent()),
-                  ],
-                ),
-              ),
-            ],
-          ),
-        ),
-        // 安卓端保留底部导航；桌面端导航已搬到左侧，这里不再显示�?
-        bottomNavigationBar: _isDesktop
+        // 玻璃导航栏要能透出下面的内容，所以 body 必须延伸到导航栏后面；
+        // 否则 BackdropFilter 采样到的只是 Scaffold 的纯色背景，
+        // 看起来就和不透明没区别（踩过这个坑）。
+        // 非玻璃模式下保持 false，避免内容被导航条挡住。
+        extendBody: !_isDesktop && _s.glassNav && !_showAuth,
+        body: _showAuth
+            ? _buildAuthPage()
+            : _showAi
+                // AI 工具箱：全屏任务，盖住网页和导航条。
+                ? AiHubPage(
+                    key: const ValueKey<String>('ai-hub'),
+                    settings: _s,
+                    cookiesProvider: _webCookies,
+                    desktop: _isDesktop,
+                    onFillPost: _fillPostAndNavigate,
+                  )
+                : _showNotice
+                // 使用须知是全屏任务：盖住网页和导航条，读完返回原处。
+                ? FxNoticePage(
+                    url: _noticeUrl,
+                    title: '站点使用须知',
+                    desktop: _isDesktop,
+                    onClose: () => setState(() => _showNotice = false),
+                  )
+                : (_isDesktop
+                    ? _buildDesktopChrome(cs)
+                    : _buildMobileBody(cs)),
+        // 安卓端保留底部导航；桌面端导航已搬到左侧，这里不再显示。
+        //
+        // 手机端用 liquid_glass_renderer 的 GPU 折射玻璃，桌面端用自写的
+        // BackdropFilter 版 —— 原因见 FxNavStyle 的注释（Windows 上
+        // Flutter GPU 不可用）。设置里关掉玻璃效果时两者都退回纯色条。
+        // 登录页盖在最上面时导航条也要让开：那是全屏任务，不是浏览。
+        bottomNavigationBar: (_isDesktop || _showAuth || _showAi || _showNotice)
             ? null
             : FxBottomNav(
                 items: _navItems,
                 index: _tabs.indexOf(_tab),
+                style: !_s.glassNav
+                    ? FxNavStyle.flat
+                    : FxNavStyle.liquid,
                 onChanged: (int i) => _switchTab(_tabs[i]),
               ),
+      ),
+    );
+  }
+
+  /// 顶部搜索区。手机端在正文流上方，桌面端嵌进右侧卡片顶部。
+  ///
+  /// 抽成一个方法是因为两个外壳都要它，而且切换动画的 key 必须稳定
+  /// （用同一个 ValueKey，AnimatedSwitcher 才不会每次都当成新子树重建）。
+  Widget _buildTopBar({required bool embedded}) {
+    return AnimatedSize(
+      duration: FxMotion.fast,
+      curve: FxMotion.enter,
+      child: AnimatedSwitcher(
+        duration: FxMotion.fast,
+        switchInCurve: FxMotion.enter,
+        switchOutCurve: FxMotion.exit,
+        transitionBuilder: (Widget child, Animation<double> a) => FadeTransition(
+          opacity: a,
+          child: SlideTransition(
+            position: Tween<Offset>(
+              begin: const Offset(0, -0.06),
+              end: Offset.zero,
+            ).animate(a),
+            child: child,
+          ),
+        ),
+        child: _showTopBar
+            ? FxTopBar(
+                key: const ValueKey<String>('topbar'),
+                contentLeftRatio: _webLeftRatio,
+                contentWidthRatio: _webWidthRatio,
+                query: _query,
+                sort: _s.sort,
+                onSearch: (String q) {
+                  _query = q;
+                  _navigate(_homeUrl());
+                },
+                onSort: (String v) {
+                  _s.sort = v;
+                  _navigate(_homeUrl());
+                },
+                onLuckyPost: () => _openWeb('/lucky-post'),
+                onLuckyItem: () => unawaited(_luckyItem()),
+                luckyText: _luckyText,
+                desktop: _isDesktop,
+                embedded: embedded,
+                // 手机端搜索交给常驻的浮动胶囊，顶栏只留排序与幸运物品。
+                showSearch: _isDesktop,
+              )
+            : const SizedBox.shrink(key: ValueKey<String>('notopbar')),
+      ),
+    );
+  }
+
+  /// 手机端外壳：SafeArea + 竖向「顶栏 / 内容」。
+  Widget _buildMobileBody(ColorScheme cs) {
+    return SafeArea(
+      bottom: false,
+      child: Column(
+        children: <Widget>[
+          _buildTopBar(embedded: false),
+          Expanded(child: _buildContent()),
+        ],
+      ),
+    );
+  }
+
+  /// 桌面端外壳：微信电脑版式。
+  ///
+  /// 结构自下而上三层：
+  ///   1. 窗口最外一层是 `Scaffold.backgroundColor`（白 / 深灰），
+  ///      标题栏与左侧导航都**透明地坐在这层上** —— 这就是「融合」的全部
+  ///      秘密：不是两块颜色调成一样，而是根本没有第二块颜色。
+  ///   2. 自绘标题栏（44 高），左段宽度与侧栏同步收放。
+  ///   3. 右侧内容区包进一张圆角卡片：白底 + 1px 发丝描边 + 极淡投影。
+  ///      描边负责在「白底叠白底」时画出边界，投影负责让卡片浮起来；
+  ///      只有阴影没有描边的话，浅色下几乎看不见。
+  ///
+  /// 为什么不在这一层画 `SafeArea`：Windows 没有刘海也没有手势条，
+  /// 加了只会在最大化时白白让出四边。
+  Widget _buildDesktopChrome(ColorScheme cs) {
+    final bool dark = Theme.of(context).brightness == Brightness.dark;
+    final double railWidth = _railCollapsed
+        ? FxSideRail.collapsedWidth
+        : FxSideRail.expandedWidth;
+
+    // 整个桌面外壳铺一层 surfaceContainer（浅灰 / 深灰），
+    // 标题栏与左侧导航**都不画自己的底色**，于是它们天然同色 ——
+    // 这是「融合」最省事也最不容易出错的做法：没有第二块颜色就不存在
+    // 两块颜色对不上的问题。右侧内容卡片再铺 cs.surface（白），
+    // 灰底衬白卡，层次一眼分得开。
+    //
+    // 外面再套一层 [FxWindowResizeBorder]：窗口是无边框的（原生边框被
+    // `WM_NCCALCSIZE` 裁掉了），Flutter 视图又铺满整个客户区，系统的
+    // `WM_NCHITTEST` 收不到边缘命中，窗口四边就完全拖不动。这一圈隐形
+    // 触条负责把「用户想缩放」翻译成给原生侧的 `startResize` 调用。
+    return FxWindowResizeBorder(
+      child: ColoredBox(
+        color: cs.surfaceContainer,
+        child: Column(
+          children: <Widget>[
+            FxTitleBar(
+              railWidth: railWidth,
+              title: '复兴表白墙',
+              railCollapsed: _railCollapsed,
+              onToggleRail: () =>
+                  setState(() => _railCollapsed = !_railCollapsed),
+            ),
+            Expanded(
+              child: Row(
+                children: <Widget>[
+                  FxSideRail(
+                    items: _railItems,
+                    index: _tabs.indexOf(_tab),
+                    onChanged: (int i) => _switchTab(_tabs[i]),
+                    collapsed: _railCollapsed,
+                    // 桌面端不用玻璃：侧栏底下就是一层纯色，模糊一个纯色
+                    // 出来还是同一个颜色，白白多一层 BackdropFilter 的开销。
+                    glass: false,
+                    borderless: true,
+                    showHeader: false,
+                    versionName: 'v${_version.versionName}',
+                    // 「设置」固定到底部功能区，不跟着主功能一起漂。
+                    settingsIndex: _tabs.indexOf('settings'),
+                    onToggle: () =>
+                        setState(() => _railCollapsed = !_railCollapsed),
+                  ),
+                  Expanded(
+                    child: Padding(
+                      // 左侧 4px 让卡片与侧栏之间留一道极窄的缝（贴死会显得
+                      // 卡片「长」在侧栏上）；右侧与底部 8px 让卡片四周的
+                      // 圆角与投影有落地空间。
+                      padding: const EdgeInsets.fromLTRB(4, 0, 8, 8),
+                      child: Container(
+                        clipBehavior: Clip.antiAlias,
+                        decoration: BoxDecoration(
+                          color: cs.surface,
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(
+                            color: cs.outlineVariant.withValues(alpha: 0.55),
+                          ),
+                          boxShadow: <BoxShadow>[
+                            BoxShadow(
+                              color: Colors.black
+                                  .withValues(alpha: dark ? 0.26 : 0.05),
+                              blurRadius: 18,
+                              offset: const Offset(0, 3),
+                            ),
+                          ],
+                        ),
+                        child: Column(
+                          children: <Widget>[
+                            _buildTopBar(embedded: true),
+                            Expanded(child: _buildContent()),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -1155,6 +1740,32 @@ class _HomeShellState extends State<HomeShell> {
           ),
         ),
         // ---- 原生页覆盖层：淡�?+ 轻微上移 ----
+        // ---- 浮动搜索胶囊：常驻在网页之上，原生页不显示 ----
+        //
+        // 放在原生页覆盖层**之前**，这样切到「我的 / 设置」时它自然被盖住，
+        // 不用再写一套显隐判断。只做移动端：桌面端工具栏那张卡片顶部的搜索
+        // 框本来就是常驻的，再浮一个就是两个搜索框。
+        // 只在首页信息流出现：发帖页、帖子详情、搜索页都有自己的
+        // 输入位置，再浮一个搜索胶囊就重复了。
+        if (!_isDesktop && _webFront && !_showAuth && _path == '/')
+          Positioned(
+            // 不用再减状态栏高度：手机外壳的 SafeArea 已经把顶部安全区吃掉，
+            // 这里的 0 就是「安全区下缘」。多加一次会空出一条状态栏那么高的缝。
+            top: 0,
+            left: 0,
+            right: 0,
+            child: FxFloatingSearch(
+              query: _query,
+              collapsed: _searchCollapsed,
+              // 设置里关掉液态玻璃时，搜索框也退回实色输入框，
+              // 不然「全站都关玻璃了，就这个还半透明」很奇怪。
+              glass: _s.glassNav,
+              onSearch: (String q) {
+                _query = q;
+                _navigate(_homeUrl());
+              },
+            ),
+          ),
         Positioned.fill(
           child: IgnorePointer(
             ignoring: _webFront,
@@ -1184,6 +1795,25 @@ class _HomeShellState extends State<HomeShell> {
     );
   }
 
+  /// 原生登录 / 注册页。
+  ///
+  /// 这是个全屏覆盖层：盖住网页也盖住原生页，底部导航同时让开（见 build 里
+  /// 的 `_showAuth` 判断）。用覆盖层而不是新路由，是因为它必须能和
+  /// [_handleBack]、[_switchTab] 这套既有导航共存，而不引入 Navigator 栈。
+  Widget _buildAuthPage() {
+    return AuthPage(
+      key: ValueKey<String>('auth:${_authRegister ? 'r' : 'l'}'),
+      settings: _s,
+      cookiesProvider: _webCookies,
+      onSetCookie: _writeWebCookie,
+      startInRegister: _authRegister,
+      desktop: _isDesktop,
+      onDone: (String? name) => unawaited(_onAuthDone(name)),
+      // 软性引导：不登录也能逛。用户明确要的是「跳过去但可跳过」。
+      onSkip: _closeAuth,
+    );
+  }
+
   Widget _buildNativePage() {
     switch (_tab) {
       case 'settings':
@@ -1191,30 +1821,72 @@ class _HomeShellState extends State<HomeShell> {
           key: const ValueKey<String>('settings'),
           settings: _s,
           loggedIn: _loggedIn,
-          onLogin: () => _openWeb('/login'),
-          onRegister: () => _openWeb('/register'),
+          onLogin: () => _openAuth(),
+          onRegister: () => _openAuth(register: true),
           onLogout: _logout,
           onOpenSite: () => _openExternal(_base),
+          onOpenRepo: () => _openExternal(_repoUrl),
+          onOpenNotice: _openNotice,
           onClearCache: _clearCache,
           onCheckUpdate: _checkUpdateManual,
           versionName: _version.versionName,
+          desktop: _isDesktop,
         );
       case 'mine':
         return MinePage(
           key: const ValueKey<String>('mine'),
+          settings: _s,
+          loggedIn: _loggedIn,
+          username: _username,
           onOpen: _openWeb,
+          onLogin: () => _openAuth(),
+          onRegister: () => _openAuth(register: true),
+          onLogout: _logout,
+          desktop: _isDesktop,
         );
       case 'other':
         return OtherPage(
           key: const ValueKey<String>('other'),
           onOpen: _openWeb,
+          desktop: _isDesktop,
+          onOpenAi: _openAi,
         );
       default:
         return const SizedBox.shrink(key: ValueKey<String>('noweb'));
     }
   }
 
+  /// 桌面端控制器只建一次并常驻，避免每次 setState 都重建原生 WebView2。
+  /// initialize() 是有引用计数的，重复初始化抛异常，所以必须幂等。
+  WebviewController _ensureDesktopController() {
+    final WebviewController? c = _winCtl;
+    if (c != null) return c;
+    final WebviewController ctl = WebviewController();
+    _winCtl = ctl;
+    unawaited(_initDesktopWeb(ctl));
+    return ctl;
+  }
+
+  Future<void> _initDesktopWeb(WebviewController c) async {
+    try {
+      await c.initialize();
+      // glue 必须在文档开始就跑：它要给 window.chrome.webview.postMessage
+      // 建立桥、并 patch history，晚注入会漏掉首屏的 ready/nav 事件。
+      await c.addScriptToExecuteOnDocumentCreated(FxBridge.glue);
+      _listenDesktop(c);
+      _winUrl = _homeUrl();
+      await c.loadUrl(_winUrl);
+    } catch (e, st) {
+      _fxlog('desktop init FAILED: $e\n$st');
+      if (mounted) setState(() => _failed = true);
+    }
+  }
+
   Widget _buildWebView() {
+    if (_isDesktop) {
+      final WebviewController c = _ensureDesktopController();
+      return Webview(c);
+    }
     return InAppWebView(
       initialUrlRequest: URLRequest(url: WebUri(_homeUrl())),
       // ⚠️ initialUserScripts **只有移动端能�?*�?
@@ -1252,6 +1924,17 @@ class _HomeShellState extends State<HomeShell> {
         horizontalScrollBarEnabled: false,
         transparentBackground: false,
         overScrollMode: _isDesktop ? null : OverScrollMode.NEVER,
+        // Android 的 WebView 默认走 Hybrid Composition（HC）：平台视图由
+        // Android 在 view 层级合成，根本不在 Flutter 的 layer tree 里。
+        // 后果是任何玻璃效果（BackdropFilter / Flutter GPU 采样）都取不到
+        // 网页像素，导航栏只会剩自己的色调 —— 实测就是一整块不透明灰。
+        //
+        // 改成 false 后走 TLHC（Texture Layer Hybrid Composition）：平台视图
+        // 先渲进纹理、再参与 Flutter 合成，玻璃才折射得到下面的网页。
+        // 官方文档也写明了「不支持 TLHC 时自动回落 HC」，所以是安全的降级；
+        // 唯一代价是 pull-to-refresh 需要 HC —— 本项目没用它（自带下拉刷新）。
+        // 其它平台没有这个开关，传 null 保持默认。
+        useHybridComposition: Platform.isAndroid ? false : null,
       ),
       onWebViewCreated: (InAppWebViewController c) {
         _web = c;
@@ -1260,19 +1943,6 @@ class _HomeShellState extends State<HomeShell> {
           handlerName: FxBridge.handlerName,
           callback: (List<Object?> args) => _bridge.handleCall(args),
         );
-        // ⚠️ 桌面端兜底：Windows 平台�?onLoadStart/onLoadStop **不会触发**
-        // （实测日志里只有 onWebViewCreated）。而整套注入都挂在 onLoadStop 上，
-        // 所以桌面上没有主题、没有图标化、没有分�?—�?就是用户看到�?
-        // 「明明是软件风格，却还是原网页」�?
-        //
-        // 原因在平台实现里：它�?load 事件挂在 _controller.loadingState 上，
-        // 而那段监听注册在 onWebViewCreated **之后**；两者之间只要抛一次异�?
-        // （被同一�?try �?catch 吞掉、只�?print 输出，Windows 上根本看不到），
-        // 监听就永远没装上�?
-        //
-        // 不去 depend 那个实现细节，改�?*主动轮询**：周期性地问页�?
-        // 「文档好了没」，好了就注入，并记�?URL 变化来模拟导航事件�?
-        if (_isDesktop) _startDesktopPoll();
       },
       onLoadStart: (InAppWebViewController c, WebUri? url) {
         _fxlog('onLoadStart url=$url');
@@ -1303,15 +1973,19 @@ class _HomeShellState extends State<HomeShell> {
         if (!mounted) return;
         setState(() => _loading = false);
         await _inject();
+        // ⚠️ 收遮罩必须**紧跟注入**，不能挪到函数末尾：下面「回顶 / 还原位置」
+        // 是多次延时重试（0 + 16 + 400 + 1000ms，还要来回 evaluate），
+        // 排在它后面等于让用户对着遮罩多等 1.4 秒（踩过）。
+        _endCoverWhenReady();
+        // 新页面已经就位：登录态可以重新判了。
+        _authPending = false;
         await _refreshLogin();
+        // AI「一键去发帖」：发帖页加载完后注入文案。
+        await _tryFillPost();
 
         if (url != null) {
           _syncNav(url.path);
           _lastUrlKey = '${url.path}${url.query}';
-          // 从「我的」点退出登录后，若回到其它页面则按需提交 logout
-          if (url.path == '/my-posts' && _tab == 'mine' && !_webFront) {
-            unawaited(_submitLogout());
-          }
         }
 
         // 需�?10：用户主动导�?/ 刷新 �?回到最顶部
@@ -1341,7 +2015,6 @@ class _HomeShellState extends State<HomeShell> {
 
         _forceTopOnLoad = false;
         _userRefresh = false;
-        _endCoverWhenReady();
       },
       onProgressChanged: (InAppWebViewController c, int p) {
         if (mounted) setState(() => _progress = p / 100);
@@ -1349,7 +2022,14 @@ class _HomeShellState extends State<HomeShell> {
       onScrollChanged: (InAppWebViewController c, int x, int y) {
         _lastY = y.toDouble();
         final bool top = y <= 4;
-        if (top != _atTop && mounted) setState(() => _atTop = top);
+        // 滚过 60px 就把浮动搜索胶囊收窄，回到顶部再展开。
+        final bool shrink = y > 60;
+        if ((top != _atTop || shrink != _searchCollapsed) && mounted) {
+          setState(() {
+            _atTop = top;
+            _searchCollapsed = shrink;
+          });
+        }
       },
       onReceivedError: (InAppWebViewController c, WebResourceRequest req,
           WebResourceError err) {

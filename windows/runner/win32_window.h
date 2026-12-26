@@ -52,6 +52,15 @@ class Win32Window {
   // If true, closing this window will quit the application.
   void SetQuitOnClose(bool quit_on_close);
 
+  // When true the window is created without a native caption and its client
+  // area covers the whole window rectangle, so the hosted content is drawn
+  // edge to edge. The subclass then owns the title bar: it must override
+  // TitleBarHeight()/TitleBarButtonsWidth() so hit testing knows where the
+  // window is draggable and where the caption buttons live.
+  //
+  // Must be called before Create(); FlutterWindow sets it in its constructor.
+  void SetFrameless(bool frameless);
+
   // Return a RECT representing the bounds of the current client area.
   RECT GetClientArea();
 
@@ -63,6 +72,16 @@ class Win32Window {
                                  UINT const message,
                                  WPARAM const wparam,
                                  LPARAM const lparam) noexcept;
+
+  // Height in logical pixels of the self-drawn title bar, measured from the
+  // top edge of the window. Only consulted when the window is frameless.
+  // Returning 0 disables the draggable caption strip entirely.
+  virtual int TitleBarHeight() const { return 0; }
+
+  // Width in logical pixels of the interactive button cluster at the right
+  // end of the title bar. That strip reports HTCLIENT instead of HTCAPTION so
+  // the buttons drawn by the hosted UI receive real clicks.
+  virtual int TitleBarButtonsWidth() const { return 0; }
 
   // Called when CreateAndShow is called, allowing subclass window-related
   // setup. Subclasses should return false if setup fails.
@@ -91,6 +110,9 @@ class Win32Window {
   static void UpdateTheme(HWND const window);
 
   bool quit_on_close_ = false;
+
+  // Whether the window was created with WS_POPUP and no native caption.
+  bool frameless_ = false;
 
   // window handle for top level window.
   HWND window_handle_ = nullptr;

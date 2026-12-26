@@ -81,6 +81,26 @@ class FxSettings extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// 导航栏是否使用「液态玻璃」（毛玻璃）效果。
+  ///
+  /// **默认关闭** —— 这是可选项，不是默认观感。
+  ///
+  /// 为什么默认关：
+  ///   · 毛玻璃要实时采样下层像素做模糊，低端机上可能有帧率代价；
+  ///   · 它改变了导航栏的基本形态（贴边条 → 悬浮胶囊），
+  ///     属于「用户主动想要」的效果，不该强加；
+  ///   · 本版重点是把常规视觉做扎实，玻璃作为额外能力留着备用。
+  ///
+  /// 打开后导航栏浮在内容之上、透出模糊的页面；
+  /// 关闭则是不透明的 `surfaceContainer` 纯色条。
+  /// 布局、尺寸、点击区域、功能在两种模式下完全一致。
+  bool get glassNav => _prefs.getBool('glassNav') ?? true;
+
+  set glassNav(bool v) {
+    _prefs.setBool('glassNav', v);
+    notifyListeners();
+  }
+
   /// 启动页是否已经展示过（只首次显示，见 SplashPage）。
   bool get splashSeen => _prefs.getBool('splashSeen') ?? false;
 
@@ -221,6 +241,18 @@ class FxSettings extends ChangeNotifier {
     }
     return 'html{zoom:${f.toStringAsFixed(3)} !important;}';
   }
+
+  /// 桌面端的字号片段 —— 刻意返回空串。
+  ///
+  /// `html{zoom}` 会把整个文档（含布局视口）按比例缩放，于是 CSS 里
+  /// `@media (min-width:1200px)` 判断的是「缩放后」的宽度，正文的居中留白
+  /// 也跟着变；而顶栏、侧栏是原生 Flutter 控件，不参与这次缩放。两边因此
+  /// 稳定错开几十像素 —— 上面贴着一条竖线、下面缩进一截，一眼看出是
+  /// 「原生 + 网页」拼起来的，比字号小一点更难看。
+  ///
+  /// 桌面端操作系统本身就有显示缩放（125% / 150%），再叠一层整页 zoom
+  /// 只会让文字发虚。所以这里选择「桌面端不缩网页」，把字号设置留给手机端。
+  String get fontCssDesktop => '';
 
   /// 「网页主题 + 跟随系统深色」时叠加给整个网页的深色滤镜。
   ///

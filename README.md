@@ -24,6 +24,9 @@
 
 用 Flutter 写成，一份代码同时支持 **Android / iOS / Windows**。
 
+> [!IMPORTANT]
+> **网站关闭公告**：为营造清朗绿色的网络环境，表白墙即将在2个月后关闭，并删除所有数据。之前给墙赞助的可以向站主退款。
+
 它不只是把网页装进壳里 —— 在保留站点全部功能的前提下，重做了界面层：
 
 - 把网页自带的顶栏、搜索框、排序标签收进原生控件
@@ -37,20 +40,24 @@
 
 ---
 
+## 🔭 预告：fxlovewall 2
+
+全新的 **fxlovewall 2** 正在筹备中 —— 后续进展会在本仓库公布，敬请期待。
+
+---
+
 ## 📥 下载
 
 前往 **[Releases](https://github.com/ClearShadow-09/fxlovewall-app/releases/latest)** 页面下载。
 
-备用链接1：**[Gitee Releases](https://gitee.com/ClearShadow-09/fxlovewall-app/releases/tag/v1.2.5-release)**。
-
-备用链接2：**[蓝奏云](https://clearshadow.lanzout.com/b00q1siqzg)，密码fdfx。**
+备用链接1：**[Gitee Releases](https://gitee.com/ClearShadow-09/fxlovewall-app/releases)**。
 
 | 平台 | 文件 | 说明 |
 |---|---|---|
-| **Android** | `fxlovewall-1.2.5-arm.apk` | 推荐。只含 ARM，体积小（约 19 MB） |
-| **Android** | `fxlovewall-1.2.5-universal.apk` | 含 x86_64，模拟器或特殊设备用（约 26 MB） |
-| **Windows** | `fxlovewall-1.2.5-windows.zip` | 解压后双击 `fxwall.exe` |
-| **iOS** | 'fxlovewall-ios-unsigned.ipa' | 见下方说明，可自己折腾 |
+| **Android** | `fxlovewall-1.3.0-arm.apk` | 推荐。只含 ARM，体积小（约 21 MB） |
+| **Android** | `fxlovewall-1.3.0-universal.apk` | 含 x86_64，模拟器或特殊设备用（约 29 MB） |
+| **Windows** | `fxlovewall-1.3.0-windows.zip` | 解压后双击 `fxwall.exe` |
+| **iOS** | 'fxlovewall-ios-unsigned.ipa'（Actions 产物） | 见下方说明，可自己折腾 |
 
 ### 各平台安装说明
 
@@ -73,7 +80,7 @@
 **系统要求**：
 - Windows 10 及以上（64 位）
 - 需要 **WebView2 运行时**（Windows 11 已预装；Win10 若缺失可从
-  [微软官网](https://developer.microsoft.com/microsoft-edge/webview2/)）
+  [微软官网](https://developer.microsoft.com/microsoft-edge/webview2/) 免费安装）
 
 > 桌面端不支持应用内自动更新 —— 程序无法替换正在运行的自身。
 > 检测到新版本时会打开下载页，手动下载覆盖即可。
@@ -113,10 +120,18 @@ iOS 端目前只提供ipa文件（之后会放在release里，但这个版本没
 
 ### 交互
 
+- 原生登录 / 注册页（不再走网页表单），登录状态三端同步
 - 点赞 / 收藏 / 分享 / 评论：图标 + 数字，空心 ↔ 实心切换
 - 分享调起系统分享面板（桌面端为复制链接）
 - 未登录时点需要登录的操作会引导到登录页
 - 首次启动有新手引导，可跳过
+
+### AI 工具箱（beta）
+
+- 在「其他」页入口，自带 API Key 配置，支持 OpenAI 兼容与 Anthropic 两种协议
+- 总结帖子、辅助创作（生成文案可直接回填发帖框）、多轮对话（流式输出）
+- 带 cookie 抓取站内帖子内容，支持语音输入
+- 初次使用有免责声明与配置引导，所有请求直连用户配置的模型服务
 
 ### 更新
 
@@ -131,9 +146,11 @@ iOS 端目前只提供ipa文件（之后会放在release里，但这个版本没
 | 用途 | 选型 |
 |---|---|
 | 框架 | Flutter 3.47（Dart 3.13） |
-| WebView | [`zikzak_inappwebview`](https://pub.dev/packages/zikzak_inappwebview) 6.2 |
+| WebView | Android / iOS：[`zikzak_inappwebview`](https://pub.dev/packages/zikzak_inappwebview) 6.2 · Windows：[`webview_flutter_windows`](https://pub.dev/packages/webview_flutter_windows) 1.3（原生 cookie 持久化） |
+| 液态玻璃 | [`liquid_glass_renderer`](https://pub.dev/packages/liquid_glass_renderer) |
 | 设置持久化 | `shared_preferences` |
 | 图片选择 | `image_picker` |
+| 语音输入 | `speech_to_text` |
 | 打开外链 | `url_launcher` |
 | CI/CD | GitHub Actions |
 
@@ -151,15 +168,17 @@ lib/
 ├── web/
 │   ├── fx_bridge.dart      JSBridge：CSS/JS 注入 + 事件回传
 │   ├── fx_web_assets.dart  注入资源加载
+│   ├── fx_auth.dart        登录 / 注册 / 会话（原生 HTTP）
 │   └── fx_lucky.dart       今日幸运物品（原生直连）
+├── ai/                     AI 工具箱（配置 / 客户端 / 抓取 / 对话 / 存储）
 ├── update/
 │   └── fx_update.dart      版本检查与下载
 └── ui/
     ├── home_shell.dart     主壳（导航 + 网页层 + 原生页）
-    ├── splash_page.dart    启动页
-    ├── onboarding_page.dart 新手引导
+    ├── auth_page.dart      登录 / 注册页
     ├── settings_page.dart  设置页
-    └── widgets/            通用组件
+    ├── fx_notice_page.dart 站内须知页
+    └── widgets/            通用组件（液态玻璃导航、浮动搜索、标题栏）
 ```
 
 **注入资源只有一份**：`assets/` 下的 `theme.css` / `pager.js` / `layout_fix.js`
@@ -200,8 +219,8 @@ flutter build windows --release
 
 ### iOS
 
-iOS 只能在 macOS 上编译（苹果的限制），因此本项目的 iOS 包由 CI 产出，
-通过 TestFlight 分发 —— 见上方「下载」一节的说明。
+iOS 只能在 macOS 上编译（苹果的限制），因此本项目的 iOS 包由 CI 产出
+（未签名 IPA 作为 Actions Artifact 提供）—— 见上方「下载」一节的说明。
 
 ---
 
@@ -241,8 +260,8 @@ iOS 只能在 macOS 上编译（苹果的限制），因此本项目的 iOS 包�
 <details>
 <summary><b>iOS 版在哪下载？</b></summary>
 
-iOS 走 TestFlight 分发，链接准备中。装好后有效期 90 天，
-到期前会更新构建，重新点链接安装即可。
+iOS 走 GitHub Actions 构建未签名 IPA，可在 Actions 的 Artifacts 中下载；
+需要自行签名后才能安装到真机。详见「下载」里的 iOS 说明。
 </details>
 
 ---

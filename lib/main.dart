@@ -5,6 +5,7 @@ import 'state/fx_settings.dart';
 import 'theme/fx_colors.dart';
 import 'theme/fx_motion.dart';
 import 'theme/fx_theme.dart';
+import 'ui/closure_notice_page.dart';
 import 'ui/home_shell.dart';
 import 'ui/onboarding_page.dart';
 import 'ui/splash_page.dart';
@@ -87,7 +88,7 @@ class _Bootstrap extends StatefulWidget {
 }
 
 class _BootstrapState extends State<_Bootstrap> {
-  // 启动顺序：启动页 → 新手引导（仅首次）→ 主界面。
+  // 启动顺序：启动页 → 网站关闭公告（1.3.0 起每次冷启动）→ 新手引导（仅首次）→ 主界面。
   //
   // 需求变更（item 3）：启动页**每次开软件都显示**，不再受 splashSeen 限制。
   // 它是应用身份的一部分（logo + 名称 + 网址 + 进度），每次冷启动给用户一个
@@ -97,7 +98,17 @@ class _BootstrapState extends State<_Bootstrap> {
   // 注意：进程还活着时切回来（热启动）不会重建 _Bootstrap，所以不会重复播放，
   // 只有真正冷启动才会看到。
   bool _showSplash = true;
+  bool _showClosureNotice = false;
   bool _showOnboarding = false;
+
+  /// 首次安装走完引导后，主界面要自动把登录页弹出来。
+  ///
+  /// 只在这一种情况下置 true —— 不能改成「`onboardSeen == true` 就弹」：
+  /// 老用户冷启动同样满足那个条件，会把所有人每次都弹一遍。
+  /// 用户明确要求的是「首次安装结束引导后自动跳转登录界面」，且是软性的
+  /// （可跳过、游客也能浏览），所以这个标记只影响「进主界面后弹不弹」，
+  /// 不影响能否使用。
+  bool _openAuthAfterOnboarding = false;
 
   @override
   Widget build(BuildContext context) {
@@ -114,9 +125,28 @@ class _BootstrapState extends State<_Bootstrap> {
             if (!mounted) return;
             setState(() {
               _showSplash = false;
-              // 首次安装：启动页看完接着走新手引导
-              _showOnboarding = !widget.settings.onboardSeen;
+              // 1.3.0：每次冷启动在启动页之后先显示网站关闭公告
+              _showClosureNotice = true;
             });
+          },
+        ),
+      );
+    }
+    if (_showClosureNotice) {
+      return AnimatedSwitcher(
+        duration: FxMotion.medium,
+        switchInCurve: FxMotion.enter,
+        switchOutCurve: FxMotion.exit,
+        child: ClosureNoticePage(
+          key: const ValueKey<String>('closure-notice'),
+          onDone: () {
+            if (mounted) {
+              setState(() {
+                _showClosureNotice = false;
+                // 首次安装：公告看完接着走新手引导
+                _showOnboarding = !widget.settings.onboardSeen;
+              });
+            }
           },
         ),
       );
@@ -130,11 +160,19 @@ class _BootstrapState extends State<_Bootstrap> {
           key: const ValueKey<String>('onboarding'),
           settings: widget.settings,
           onDone: () {
-            if (mounted) setState(() => _showOnboarding = false);
+            if (mounted) {
+              setState(() {
+                _showOnboarding = false;
+                _openAuthAfterOnboarding = true;
+              });
+            }
           },
         ),
       );
     }
-    return HomeShell(settings: widget.settings);
+    return HomeShell(
+      settings: widget.settings,
+      openAuthOnStart: _openAuthAfterOnboarding,
+    );
   }
 }

@@ -68,6 +68,13 @@
 		<string>UIInterfaceOrientationLandscapeRight</string>
 	</array>
 
+	<!-- 开启 Flutter GPU（Impeller 的运行时着色器后端）。
+	     liquid_glass_renderer 的「真」液态玻璃要用它做折射计算；
+	     不声明的话该库会静默降级成 FakeGlass（普通模糊，白搭）。
+	     与 AndroidManifest 里的 EnableFlutterGPU meta-data 是同一件事。 -->
+	<key>FLTEnableFlutterGPU</key>
+	<true/>
+
 	<!-- ==================== 权限与能力说明 ====================
 	     iOS 上每个涉及隐私的能力都必须在 Info.plist 里声明用途，
 	     否则**审核会被拒**，而且调用时可能直接闪退。

@@ -40,6 +40,10 @@ add_definitions(-DUNICODE -D_UNICODE)
 function(APPLY_STANDARD_SETTINGS TARGET)
   target_compile_features(${TARGET} PUBLIC cxx_std_17)
   target_compile_options(${TARGET} PRIVATE /W4 /WX /wd"4100")
+  # 源文件是 UTF-8（无 BOM）。MSVC 默认按系统代码页（本机 936/GBK）读取，
+  # 遇到中文注释会报 C4819，而上面的 /WX 会把它当编译错误。
+  # 显式 /utf-8 让编译器按 UTF-8 读源码并按其输出，两个方向都不再猜。
+  target_compile_options(${TARGET} PRIVATE /utf-8)
   target_compile_options(${TARGET} PRIVATE /EHsc)
   target_compile_definitions(${TARGET} PRIVATE "_HAS_EXCEPTIONS=0")
   target_compile_definitions(${TARGET} PRIVATE "$<$<CONFIG:Debug>:_DEBUG>")

@@ -6,6 +6,7 @@ import 'package:image_picker/image_picker.dart';
 
 import '../state/fx_settings.dart';
 import '../theme/fx_motion.dart';
+import '../theme/fx_theme.dart';
 import 'widgets/fx_widgets.dart';
 
 /// 设置页：主题 / 外观 / 浏览 / 账号 / 其他。
@@ -26,9 +27,12 @@ class SettingsPage extends StatefulWidget {
     required this.onRegister,
     required this.onLogout,
     required this.onOpenSite,
+    required this.onOpenRepo,
+    required this.onOpenNotice,
     required this.onClearCache,
     required this.onCheckUpdate,
     this.versionName = '未知',
+    this.desktop = false,
   });
 
   final FxSettings settings;
@@ -37,6 +41,13 @@ class SettingsPage extends StatefulWidget {
   final VoidCallback onRegister;
   final Future<void> Function() onLogout;
   final VoidCallback onOpenSite;
+
+  /// 点个 Star 支持一下：用系统浏览器打开 GitHub 仓库，
+  /// 不在内置 WebView 里开 —— 那页需要登录 GitHub 才能点星。
+  final VoidCallback onOpenRepo;
+
+  /// 站点使用须知：走内置 WebView 壳，读完返回就是原处。
+  final VoidCallback onOpenNotice;
   final Future<void> Function() onClearCache;
 
   /// 需求 7：手动检查更新。
@@ -44,6 +55,9 @@ class SettingsPage extends StatefulWidget {
 
   /// 当前版本号，由原生读出（避免引入 package_info_plus，省体积）。
   final String versionName;
+
+  /// 桌面端：内容限宽居中，避免控件被拉满整个宽屏。
+  final bool desktop;
 
   @override
   State<SettingsPage> createState() => _SettingsPageState();
@@ -124,6 +138,26 @@ class _SettingsPageState extends State<SettingsPage> {
           selected: _nearestRadiusStep(),
           onChanged: (int v) => _s.cornerRadius = FxSettings.radiusSteps[v],
         )),
+      ],
+
+      // 玻璃导航栏：只对手机端有意义 —— 桌面端的导航在左侧侧栏，根本没有
+      // 玻璃导航条；Windows 也拿不到 Flutter GPU，liquid_glass_renderer 会
+      // 静默降级成不透明的假玻璃。用户 m06510 明确要求「电脑版没有 liquid
+      // glass，因此设置中的 liquid glass 选项直接删除」，所以桌面端整块
+      // 不渲染（不是禁用，是整个拿掉）。
+      if (!widget.desktop) ...<Widget>[
+        next(const FxLabel('导航栏')),
+        next(const FxSubLabel(
+            '开启后导航栏浮在内容之上，透过它能看到模糊的页面在滚动')),
+        next(FxSwitchRow(
+          title: '液态玻璃效果',
+          subtitle: _s.glassNav ? '毛玻璃 + 高光，浮起式导航栏' : '不透明整条导航栏',
+          value: _s.glassNav,
+          onChanged: (bool v) => _s.glassNav = v,
+        )),
+      ],
+
+      if (!web) ...<Widget>[
         next(const FxLabel('动画')),
         next(const FxSubLabel('「关键」只保留页面切换，「无动画」关闭所有动效')),
         next(FxSegmented(
@@ -147,19 +181,8 @@ class _SettingsPageState extends State<SettingsPage> {
         )),
       ],
 
-      // ---------------- 账号 ----------------
-      next(FxSectionTitle('账号', accent: cs.primary)),
-      if (widget.loggedIn)
-        next(FxRow(
-          title: '退出登录',
-          icon: Icons.logout,
-          onTap: () => widget.onLogout(),
-        ))
-      else ...<Widget>[
-        next(FxRow(
-            title: '登录', icon: Icons.person_outline, onTap: widget.onLogin)),
-        next(FxRow(title: '注册', icon: Icons.add, onTap: widget.onRegister)),
-      ],
+      // 账号（登录 / 注册 / 退出登录）已整体移到「我的」页 ——
+      // 设置页只留应用配置。这里不要再加回来。
 
       // ---------------- 其他 ----------------
       next(FxSectionTitle('其他', accent: cs.primary)),
@@ -181,15 +204,27 @@ class _SettingsPageState extends State<SettingsPage> {
         icon: Icons.open_in_new,
         onTap: widget.onOpenSite,
       )),
+      next(FxRow(
+        title: '站点使用须知',
+        subtitle: '在软件内查看 fxlovewall.me/compliance',
+        icon: Icons.gavel_outlined,
+        onTap: widget.onOpenNotice,
+      )),
+      next(FxRow(
+        title: '点个 Star 支持一下',
+        subtitle: '在 GitHub 上给这个项目加颗星',
+        icon: Icons.star_border_rounded,
+        onTap: widget.onOpenRepo,
+      )),
       next(_buildAbout(cs)),
     ];
 
-    return Container(
-      color: cs.surface,
-      child: ListView(
-        padding: const EdgeInsets.fromLTRB(20, 20, 20, 32),
-        children: rows,
-      ),
+    return FxContentFrame(
+      // 底部留白从 32 加到 40：设置页最后一项是「关于」，
+      // 贴太紧会让人以为下面还有内容被截断了。
+      padding: const EdgeInsets.fromLTRB(20, 18, 20, 40),
+      desktop: widget.desktop,
+      children: rows,
     );
   }
 
@@ -258,17 +293,35 @@ class _SettingsPageState extends State<SettingsPage> {
     );
   }
 
+  /// 「关于」行。
+  ///
+  /// 原来的实现图标是纯黑纯灰、文字与版本号左右贴边，跟上面那些卡片行
+  /// 完全不是一个体系。现在让它也长成一张卡片：与 [FxRow] 同样的
+  /// surfaceContainerHigh 底色 + 同样的圆角 + 同样的内边距，
+  /// 只是没有点击态（它不可点，所以不给 chevron 和涟漪）。
   Widget _buildAbout(ColorScheme cs) {
     return Padding(
-      padding: const EdgeInsets.only(top: 12),
-      child: Row(
-        children: <Widget>[
-          const Icon(Icons.info_outline, size: 22),
-          const SizedBox(width: 14),
-          const Expanded(child: Text('关于', style: TextStyle(fontSize: 15))),
-          Text(widget.versionName,
-              style: TextStyle(fontSize: 13, color: cs.onSurfaceVariant)),
-        ],
+      padding: const EdgeInsets.only(top: 4),
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: cs.surfaceContainerHigh,
+          borderRadius: BorderRadius.circular(fxRadius(context)),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 15),
+          child: Row(
+            children: <Widget>[
+              Icon(Icons.info_outline, size: 21, color: cs.primary),
+              const SizedBox(width: 14),
+              const Expanded(
+                child: Text('关于',
+                    style: TextStyle(fontSize: 15, fontWeight: FontWeight.w500)),
+              ),
+              Text(widget.versionName,
+                  style: TextStyle(fontSize: 13, color: cs.onSurfaceVariant)),
+            ],
+          ),
+        ),
       ),
     );
   }

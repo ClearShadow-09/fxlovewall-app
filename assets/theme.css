@@ -43,6 +43,10 @@
      仍然比第一版的 .10 稍深，保留「看得出是主题色」的底色感。 */
   --fx-card-bg:        rgba(var(--fx-primary-rgb, 103, 80, 164), .12);
   --fx-input-bg:       rgba(var(--fx-primary-rgb, 103, 80, 164), .08);
+  /* 评论底：手机端与卡片同色（都是主题色淡底）。
+     单独留一个变量是给桌面端用的 —— 桌面卡片改成白底后，
+     卡片里的评论必须换一档更浅的填充色，否则白底套白底看不见。 */
+  --fx-comment-bg:     rgba(var(--fx-primary-rgb, 103, 80, 164), .12);
   /* 圆角：由 App 依据设置覆盖（默认 8px）。 */
   --fx-radius:         8px;
   --fx-radius-sm:      5px;
@@ -70,6 +74,7 @@ html.fx-dark {
      深色底本来就很暗，叠 .18 会比亮色显眼得多，所以这里取略低一档。 */
   --fx-card-bg:        rgba(var(--fx-primary-rgb, 208, 188, 255), .16);
   --fx-input-bg:       rgba(var(--fx-primary-rgb, 208, 188, 255), .11);
+  --fx-comment-bg:     rgba(var(--fx-primary-rgb, 208, 188, 255), .16);
   color-scheme: dark;
 }
 
@@ -153,21 +158,170 @@ header.topbar,
 .entry-notice-entry > * { display: block !important; width: 100% !important; box-sizing: border-box !important; }
 .entry-notice-card, .entry-notice { width: 100% !important; box-sizing: border-box !important; }
 
+/* ---------- 浮动搜索胶囊的让位 ----------
+   手机端顶部常驻一个无障碍的搜索胶囊（高 46 + 上留 10），
+   它是叠在 WebView 上面的，不占页面流。
+   不让位的话第一个块——「入站须知」——就被盖住，
+   用户只能看到一截被遮的边。
+   桌面端没有浮动胶囊（搜索框已经在右侧卡片顶部），不加这个类。 */
+html.fx-floatsearch .container {
+  padding-top: 70px !important;
+}
+
+/* ---------- 发帖页：只换外层容器 ----------
+   里面的富文本编辑器、工具条、1000 字计数全都是站点
+   自己的实现，动一个字符都会接不上；能改的只有外壳。
+   所以这里只做四件事：限宽、卡片化、工具栏整洁、字数提示靠右。 */
+html.fx-postpage {
+  /* 发帖页背景比主页略深一档，白卡才能浮起来 */
+  background: var(--fx-surface-c) !important;
+}
+html.fx-postpage .container {
+  max-width: 720px !important;
+  margin: 0 auto !important;
+  padding: 16px 16px 44px !important;
+}
+html.fx-postpage .card,
+html.fx-postpage .form-card {
+  background: var(--fx-surface) !important;
+  border-radius: 16px !important;
+  border: 1px solid var(--fx-outline-var) !important;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, .04), 0 8px 24px -12px rgba(0, 0, 0, .10) !important;
+  padding: 20px 18px 18px !important;
+  margin: 0 0 14px !important;
+}
+html.fx-postpage h1,
+html.fx-postpage h2 {
+  font-size: 19px !important;
+  font-weight: 700 !important;
+  letter-spacing: -.01em !important;
+  margin: 0 0 14px !important;
+  padding: 0 !important;
+}
+html.fx-postpage h1::after,
+html.fx-postpage h2::after {
+  content: "分享你想说的，匿名发布";
+  display: block;
+  margin-top: 6px;
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--fx-on-surface-var);
+  letter-spacing: 0;
+}
+
+/* 标题输入框（站点用 input[type=text] / #title）：做成无边框大字 */
+html.fx-postpage input[type="text"],
+html.fx-postpage input[type="search"],
+html.fx-postpage input:not([type]) {
+  background: transparent !important;
+  border: 0 !important;
+  border-bottom: 1px solid var(--fx-outline-var) !important;
+  border-radius: 0 !important;
+  padding: 10px 2px !important;
+  font-size: 16px !important;
+  font-weight: 600 !important;
+  color: var(--fx-on-surface) !important;
+  box-shadow: none !important;
+  outline: none !important;
+}
+html.fx-postpage input:focus {
+  border-bottom-color: var(--fx-primary) !important;
+}
+
+/* 正文编辑区：上下留白拉开，等线提高 */
+html.fx-postpage .post-editor,
+html.fx-postpage textarea {
+  background: var(--fx-input-bg) !important;
+  border: 1px solid var(--fx-outline-var) !important;
+  border-radius: 12px !important;
+  padding: 14px !important;
+  font-size: 15px !important;
+  line-height: 1.7 !important;
+  color: var(--fx-text-body) !important;
+  min-height: 220px !important;
+  box-shadow: none !important;
+}
+html.fx-postpage .post-editor:focus,
+html.fx-postpage textarea:focus {
+  border-color: var(--fx-primary) !important;
+  outline: none !important;
+}
+
+/* 工具栏：从一排小按钮改成一条工具带 */
+html.fx-postpage .post-format-toolbar {
+  gap: 4px !important;
+  padding: 6px !important;
+  margin: 12px 0 !important;
+  background: var(--fx-surface-c) !important;
+  border-radius: 12px !important;
+  border: 1px solid var(--fx-outline-var) !important;
+}
+html.fx-postpage .post-format-toolbar button,
+html.fx-postpage .post-format-toolbar .button {
+  height: 32px !important;
+  min-height: 32px !important;
+  padding: 0 11px !important;
+  border-radius: 8px !important;
+  background: transparent !important;
+  color: var(--fx-on-surface-var) !important;
+}
+html.fx-postpage .post-format-toolbar button:hover {
+  background: var(--fx-surface-ch) !important;
+  color: var(--fx-on-surface) !important;
+}
+html.fx-postpage .post-format-toolbar .post-color-button {
+  width: 26px !important;
+  height: 26px !important;
+  min-height: 26px !important;
+}
+html.fx-postpage .post-format-divider {
+  height: 16px !important;
+  opacity: .7;
+}
+
+/* 字数提示：靠右、变小、变灰 */
+html.fx-postpage .post-editor-help,
+html.fx-postpage .char-count,
+html.fx-postpage .post-counter {
+  display: block !important;
+  text-align: right !important;
+  font-size: 11.5px !important;
+  color: var(--fx-on-surface-var) !important;
+  margin: 8px 2px 0 !important;
+  letter-spacing: .01em;
+}
+
+/* 提交按钮：整宽、更厚、贴底距离拉开 */
+html.fx-postpage form button[type="submit"],
+html.fx-postpage button[type="submit"],
+html.fx-postpage .post-submit,
+html.fx-postpage input[type="submit"] {
+  width: 100% !important;
+  height: 46px !important;
+  min-height: 46px !important;
+  margin-top: 14px !important;
+  border-radius: 12px !important;
+  font-size: 15px !important;
+  font-weight: 600 !important;
+  box-shadow: 0 4px 14px -6px var(--fx-primary) !important;
+}
+
+/* 帖子预览 / 帮助文字收成小字 */
+html.fx-postpage .post-editor-help p,
+html.fx-postpage .help,
+html.fx-postpage small {
+  font-size: 11.5px !important;
+  color: var(--fx-on-surface-var) !important;
+}
+
 /* ---------- 容器 ---------- */
 .container {
   width: auto !important;
-  max-width: none !important;
-  margin: 0 !important;
-  padding: 10px 14px 26px !important;
-}
-/* 平板 / 宽屏：信息流限宽居中，否则卡片会被拉成一条很宽的长条 */
-@media (min-width: 900px) {
-  .container {
-    max-width: 880px !important;
-    margin: 0 auto !important;
-    padding-top: 16px !important;
-  }
-  .fx-pager { margin-bottom: 40px !important; }
+  /* 统一成单列限宽：竖屏手机上就是满宽减去左右留白，
+     横屏平板上会和桌面一样收到 760 并居中。 */
+  max-width: 760px !important;
+  margin: 0 auto !important;
+  padding: 14px 16px 30px !important;
 }
 
 /* ---------- 卡片：主题色淡底，透出背景 ----------
@@ -841,5 +995,167 @@ html.fx-motion-none *::after {
     animation-duration: 1ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 1ms !important;
+  }
+}
+
+/* ==========================================================================
+   桌面宽屏专用（>= 900px）
+   --------------------------------------------------------------------------
+   手机端的视觉基调是「主题色淡底卡片」，在 400px 窄屏上那是柔和的品牌感。
+   但同一个 .12 浓度铺到 900px 以上的单栏列，就变成一整片淡紫大色块 ——
+   底色占了屏幕一半面积，反而比白底更闷，字也显得发灰。
+
+   所以桌面端换一套卡片语言：白底 + 1px 发丝描边 + 极浅投影。
+   这不是「另一套设计」，是同一种语言在更大画布上的降噪：
+     · 手机上靠色块区分层次
+     · 桌面上靠描边和投影区分层次（屏幕大、元素多，色块会互相打架）
+
+   ⚠️ 这一整段都必须包在 media query 里 —— 手机端一个字都不能受影响。
+   ========================================================================== */
+/* ---------- 统一布局：所有宽度都用这套白色单列卡片 ----------
+   原来是 @media (min-width: 900px) 包着的：横屏平板/桌面是白卡单列，
+   竖屏手机却走另一套主题色淡底，同一台设备转个方向就换了个软件。
+   现在把包裹去掉，横竖屏、登录前后都走这一套。 */
+
+  /* ---------- 容器：按阅读宽度收窄 ----------
+     原来 880/1000/1180。1180px 配 14.5px 正文，一行接近 100 个字符，
+     眼睛回行会串行。桌面阅读的舒适区在 65–80 字符，对应 760–900px。
+     三档改成 760/820/900，窄一点但读起来稳得多；
+     多出来的宽度交给两侧留白，比拉长行宽好看。 */
+  .container {
+    max-width: 760px !important;
+    margin: 0 auto !important;
+    padding: 20px 24px 44px !important;
+  }
+
+  /* ⚠️ 这两行是**必须**的，不能只靠下面 .card 的 background-color 规则。
+     layout_fix.js 的 paintCards() 会把 --fx-card-bg 用
+     style.setProperty('background-color', v, 'important') 内联写到每张卡片上，
+     内联 !important 的优先级高于任何样式表规则 —— 只改 .card 的
+     background-color 会被原样盖掉（实测：padding 和圆角都生效了，
+     唯独底色还是主题色淡底）。改在变量这一层，paintCards 读到的就是白色。 */
+  :root {
+    --fx-card-bg:    var(--fx-surface);
+    --fx-comment-bg: var(--fx-surface-c);
+  }
+
+  /* ---------- 卡片：白底 + 发丝边 + 微投影 ---------- */
+  .card, .form-card, .favorite-card, .comment, .comment-form,
+  .post.card, article.card.post {
+    background-color: var(--fx-surface) !important;
+    border: 1px solid var(--fx-outline-var) !important;
+    border-radius: 16px !important;
+    box-shadow: 0 1px 2px rgba(16, 18, 22, .04),
+                0 4px 12px -6px rgba(16, 18, 22, .08) !important;
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+  }
+
+  /* 卡片间距比手机端松一档：宽屏上卡片之间挤太近会显得碎。 */
+  .card, .form-card, .post.card, article.card.post {
+    padding: 20px 22px !important;
+    margin: 0 0 14px !important;
+  }
+
+  /* 评论是卡片里的卡片，白底会融进去，所以改成更浅一档的填充色。 */
+  .comment, .comment-form {
+    background-color: var(--fx-surface-c) !important;
+    border: 0 !important;
+    box-shadow: none !important;
+    border-radius: 10px !important;
+    padding: 14px 16px !important;
+  }
+
+  /* ---------- 正文：桌面稍大一号 ----------
+     手机端 14.5px 在 400px 宽里刚好；桌面上同一个字号会显得小，
+     因为观看距离更远、屏幕像素更密。15.5px + 1.68 倍行高。 */
+  .post-content, .comment-content, .post .post-content {
+    font-size: 15.5px !important;
+    line-height: 1.68 !important;
+  }
+
+  /* 作者行：桌面端用更克制的字号层级，别用 15px 加粗去抢正文的注意力。 */
+  .post .post-meta strong { font-size: 14.5px !important; font-weight: 600 !important; }
+  .post .post-meta span { font-size: 11.5px !important; }
+  .post .post-meta { margin-bottom: 8px !important; }
+
+  /* ---------- 操作区：桌面端默认更安静 ----------
+     手机上点赞/评论/分享是主要操作，需要一眼看见；
+     桌面上鼠标本来就悬停即达，常驻高对比色只会让卡片底部很吵。 */
+  .post-actions, .post-actions-v4, .actions {
+    border-top: 1px solid var(--fx-divider) !important;
+    margin-top: 14px !important;
+    padding-top: 10px !important;
+    opacity: .82;
+    transition: opacity 160ms ease;
+  }
+  .card:hover .post-actions,
+  .card:focus-within .post-actions {
+    opacity: 1;
+  }
+
+  /* ---------- 悬停反馈：桌面端独有的可点暗示 ----------
+     手机没有 hover，所以这条只在 (hover: hover) 的设备上生效。
+     上浮 1px + 边框加深，不用放大也不用变色块 —— 幅度大了会晃眼。 */
+  .tag { transition: filter 140ms ease; }
+  .post-fold-toggle { transition: opacity 140ms ease; }
+
+  /* ---------- 入站须知：顶部一条，别做成大白块 ---------- */
+  .entry-notice-entry {
+    margin: 0 0 14px !important;
+  }
+
+  /* 分页条：宽屏上离最后一张卡片远一点，避免看起来像贴在卡片上。 */
+  .fx-pager { margin: 20px 0 48px !important; }
+
+/* hover 能力单独判定：触屏笔记本的 900px+ 窗口不该出现「按下去还悬停」的怪状。 */
+@media (min-width: 900px) and (hover: hover) and (pointer: fine) {
+  .card, .form-card, .post.card, article.card.post {
+    transition: box-shadow 180ms ease, border-color 180ms ease;
+  }
+  .card:hover, .form-card:hover {
+    border-color: var(--fx-outline) !important;
+    box-shadow: 0 1px 2px rgba(16, 18, 22, .05),
+                0 8px 22px -8px rgba(16, 18, 22, .16) !important;
+  }
+}
+
+@media (min-width: 1200px) {
+  .container { max-width: 820px !important; }
+}
+@media (min-width: 1500px) {
+  .container { max-width: 900px !important; }
+  .card, .form-card, .post.card, article.card.post {
+    padding: 22px 26px !important;
+  }
+}
+
+/* ---------- 暗色：桌面端卡片不能是纯黑（会和背景融成一片） ---------- */
+@media (min-width: 900px) {
+  /* ⚠️ 必须挂在 html.fx-dark 上。第一版这里写成了裸的 `:root`，
+     结果亮色模式下也命中，卡片底色变成 #1a1c21（深灰）——
+     实测探针直接抓到 cardBg: rgb(26, 28, 33)。
+     媒体查询不区分明暗，明暗必须靠选择器区分。 */
+  html.fx-dark {
+    --fx-card-bg:    #1a1c21;
+    --fx-comment-bg: #202329;
+  }
+  html.fx-dark .card,
+  html.fx-dark .form-card,
+  html.fx-dark .favorite-card,
+  html.fx-dark .post.card,
+  html.fx-dark article.card.post {
+    background-color: #1a1c21 !important;
+    border-color: #2c2f36 !important;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, .3),
+                0 4px 14px -6px rgba(0, 0, 0, .45) !important;
+  }
+  html.fx-dark .comment,
+  html.fx-dark .comment-form {
+    background-color: #202329 !important;
+  }
+  html.fx-dark .card:hover,
+  html.fx-dark .form-card:hover {
+    border-color: #3a3e47 !important;
   }
 }

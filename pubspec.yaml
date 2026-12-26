@@ -8,7 +8,7 @@ publish_to: 'none'
 #
 # ⚠️ versionName 里的 `-beta-debug` 后缀**不参与**版本比较（见 FxVersion.parse）：
 # 后缀表达的是构建渠道，不是新旧顺序，比较只看 1.2.0 这段数字。
-version: 1.2.5-release+10205
+version: 1.3.0-release+10207
 
 environment:
   sdk: '>=3.4.0 <4.0.0'
@@ -21,9 +21,27 @@ dependencies:
   # addJavaScriptHandler / callHandler。要求 Android API 24+，与本工程一致。
   zikzak_inappwebview: ^6.0.2
 
+  # ⚠️ 只有 Windows 端用这个（Android / iOS 仍然走 zikzak_inappwebview）。
+  #
+  # 为什么桌面端要单独换：zikzak 的 Windows 实现里**完全没有 cookie 读写**
+  # （6.x 源码里 CookieManager 出现 0 次），也没有 initialUserScripts 和
+  # shouldOverrideUrlLoading，onLoadStart / onLoadStop 永远不触发。站点的登录
+  # 会话是 HttpOnly cookie，应用侧存了账号密码也续不上，只能靠 JS 写
+  # document.cookie —— 那个对 HttpOnly 无效，所以「登录后切个页面就掉线」。
+  #
+  # webview_flutter_windows 1.3.2（jnschulze 的维护分支，BSD-3）提供真正的
+  # getCookies / setCookie / deleteCookies / clearCookies，能读写 HttpOnly；
+  # 脚本注入改用 addScriptToExecuteOnDocumentCreated，桥接改用 webMessage。
+  webview_flutter_windows: ^1.3.2
+
   shared_preferences: ^2.3.2   # 设置持久化（对应旧版的 SharedPreferences）
   image_picker: ^1.1.2         # 背景图选择（带 maxWidth/quality，选图时直接降采样）
   url_launcher: ^6.3.1         # 站外链接交给系统浏览器
+  liquid_glass_renderer: ^1.0.0-dev.2
+
+  # AI 工具箱的「按住说话」。Android 走系统语音识别服务，iOS 走
+  # Speech framework，Windows 走 speech_to_text_windows。
+  speech_to_text: ^7.5.0
 
 dev_dependencies:
   flutter_test:

@@ -11,14 +11,14 @@
 #    3. flutter build apk --release
 # =============================================================================
 param(
-    [string]$FlutterRoot = "D:\flutter",
+    [string]$FlutterRoot = "D:\deepseek harness\flutter",
     [switch]$SkipClean
 )
 
 $ErrorActionPreference = "Continue"
 $ProgressPreference = "SilentlyContinue"
 
-$ROOT = "D:\fxlovewall"
+$ROOT = "D:\deepseek harness\fxlovewall"
 $APP = "$ROOT\app\res\raw"
 $FLU = "$ROOT\flutter"
 $SDK = "$ROOT\sdk"

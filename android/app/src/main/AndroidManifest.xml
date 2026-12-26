@@ -39,6 +39,16 @@
             android:name="flutterEmbedding"
             android:value="2" />
 
+        <!-- 开启 Flutter GPU（Impeller 的运行时着色器后端）。
+             liquid_glass_renderer 的「真」液态玻璃要用它做折射计算；
+             不声明的话该库会静默降级成 FakeGlass（就是普通模糊，白搭）。
+
+             只在 API 29+ 的 Impeller 设备上生效；更老的机器会自动退回
+             Skia，库自己再退回 FakeGlass，不会崩 —— 所以可以无条件声明。 -->
+        <meta-data
+            android:name="io.flutter.embedding.android.EnableFlutterGPU"
+            android:value="true" />
+
         <!-- 需求 7：把下载到 cacheDir 的 APK 通过 content:// 交给系统安装器。
              Android 7.0 起不允许用 file:// 跨进程传文件
              （会抛 FileUriExposedException），必须走 FileProvider。 -->
